@@ -3,12 +3,12 @@ import streamlit as st
 import requests
 import pandas as pd
 
-# --------------------------------
+# ==================================
 # PAGE SETTINGS
-# --------------------------------
+# ==================================
 
 st.set_page_config(
-    page_title="NIFTY Liquidity Dashboard",
+    page_title="NIFTY Liquidity Monitor",
     page_icon="📊",
     layout="wide"
 )
@@ -29,26 +29,49 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("NIFTY FUTURES LIQUIDITY MONITOR")
-st.caption("UPSTOX ANALYTICS API | LIVE MARKET DATA TEST")
+st.caption("UPSTOX ANALYTICS API")
 
-# --------------------------------
+# ==================================
 # TOKEN
-# --------------------------------
+# ==================================
 
 access_token = st.secrets.get(
     "UPSTOX_ACCESS_TOKEN", ""
 )
 
-# --------------------------------
-# API FUNCTION
-# --------------------------------
+# ==================================
+# SAFE FORMAT
+# ==================================
+
+def safe_number(value, decimals=0):
+    try:
+        if value is None:
+            return "N/A"
+
+        number = float(value)
+
+        if decimals == 0:
+            return f"{number:,.0f}"
+
+        return f"{number:,.{decimals}f}"
+
+    except (ValueError, TypeError):
+        return "N/A"
+
+
+# ==================================
+# MARKET QUOTE API
+# ==================================
 
 def get_market_quote(instrument_key):
 
-    url = "https://api.upstox.com/v2/market-quote/quotes"
+    url = (
+        "https://api.upstox.com/v2/"
+        "market-quote/quotes"
+    )
 
     headers = {
-        "Authorization": f"Bearer {access_token}",
+        "Authorization": "Bearer " + access_token,
         "Accept": "application/json"
     }
 
@@ -56,24 +79,37 @@ def get_market_quote(instrument_key):
         "instrument_key": instrument_key
     }
 
-    response = requests.get(
-        url,
-        headers=headers,
-        params=params,
-        timeout=15
-    )
+    try:
+        response = requests.get(
+            url,
+            headers=headers,
+            params=params,
+            timeout=15
+        )
 
-    if response.status_code != 200:
-        st.error(f"HTTP Error: {response.status_code}")
-        st.code(response.text)
+        if response.status_code != 200:
+            st.error(
+                "API Error: " +
+                str(response.status_code)
+            )
+            st.code(response.text)
+            return None
+
+        return response.json()
+
+    except requests.exceptions.RequestException as error:
+        st.error("Connection Error")
+        st.code(str(error))
         return None
 
-    return response.json()
+    except ValueError:
+        st.error("Invalid API response")
+        return None
 
 
-# --------------------------------
+# ==================================
 # CONNECTION
-# --------------------------------
+# ==================================
 
 st.subheader("UPSTOX CONNECTION")
 
@@ -84,106 +120,130 @@ if not access_token:
 
 else:
 
-    st.success("Analytics Token found in Streamlit Secrets")
+    st.success("Analytics Token detected")
 
-    # NIFTY 50 INDEX QUOTE
     quote = get_market_quote(
         "NSE_INDEX|Nifty 50"
     )
 
-    if quote and quote.get("data"):
+    if quote:
 
-        st.success("MARKET QUOTE API CONNECTED")
+        data = quote.get("data") or {}
 
-        quote_data = list(
-            quote["data"].values()
-        )[0]
+        if data:
 
-        ltp = quote_data.get("last_price", 0)
-        volume = quote_data.get("volume", 0)
-        oi = quote_data.get("oi", 0)
+            st.success("MARKET QUOTE RECEIVED")
 
-        depth = quote_data.get("depth", {})
+            market = next(iter(data.values()))
 
-        buy_depth = depth.get("buy", [])
-        sell_depth = depth.get("sell", [])
+            ltp = market.get("last_price")
+            volume = market.get("volume")
+            oi = market.get("oi")
 
-        best_bid = (
-            buy_depth[0].get("price", 0)
-            if buy_depth else 0
-        )
+            depth = market.get("depth") or {}
 
-        best_ask = (
-            sell_depth[0].get("price", 0)
-            if sell_depth else 0
-        )
+            buy_depth = depth.get("buy") or []
+            sell_depth = depth.get("sell") or []
 
-        # --------------------------------
-        # MARKET DATA
-        # --------------------------------
-
-        st.subheader("MARKET DATA")
-
-        c1, c2, c3 = st.columns(3)
-
-        c1.metric("NIFTY 50 LTP", f"{ltp:,.2f}")
-        c2.metric("Best Bid", f"{best_bid:,.2f}")
-        c3.metric("Best Ask", f"{best_ask:,.2f}")
-
-        c4, c5 = st.columns(2)
-
-        c4.metric("Volume", f"{volume:,}")
-        c5.metric("Open Interest", f"{oi:,}")
-
-        # --------------------------------
-        # ORDER BOOK
-        # --------------------------------
-
-        st.subheader("MARKET DEPTH")
-
-        depth_rows = []
-
-        for i in range(
-            max(len(buy_depth), len(sell_depth))
-        ):
-
-            bid = (
-                buy_depth[i]
-                if i < len(buy_depth) else {}
+            best_bid = (
+                buy_depth[0].get("price")
+                if buy_depth else None
             )
 
-            ask = (
-                sell_depth[i]
-                if i < len(sell_depth) else {}
+            best_ask = (
+                sell_depth[0].get("price")
+                if sell_depth else None
             )
 
-            depth_rows.append({
-                "Level": i + 1,
-                "Bid Quantity": bid.get("quantity", 0),
-                "Bid Price": bid.get("price", 0),
-                "Ask Price": ask.get("price", 0),
-                "Ask Quantity": ask.get("quantity", 0)
-            })
+            # MARKET DATA
 
-        if depth_rows:
-            st.dataframe(
-                pd.DataFrame(depth_rows),
-                use_container_width=True,
-                hide_index=True
+            st.subheader("MARKET DATA")
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+                "NIFTY 50 LTP",
+                safe_number(ltp, 2)
             )
 
-        st.info(
-            "This is NIFTY 50 index data, not NIFTY Futures data."
-        )
+            c2.metric(
+                "BEST BID",
+                safe_number(best_bid, 2)
+            )
 
-    else:
-        st.warning(
-            "No market quote data received. Check API response."
-        )
+            c3.metric(
+                "BEST ASK",
+                safe_number(best_ask, 2)
+            )
 
-# --------------------------------
-# LIQUIDITY DASHBOARD PLACEHOLDERS
-# --------------------------------
+            c4, c5 = st.columns(2)
+
+            c4.metric(
+                "VOLUME",
+                safe_number(volume)
+            )
+
+            c5.metric(
+                "OPEN INTEREST",
+                safe_number(oi)
+            )
+
+            # MARKET DEPTH
+
+            st.subheader("MARKET DEPTH")
+
+            rows = []
+
+            levels = max(
+                len(buy_depth),
+                len(sell_depth)
+            )
+
+            for i in range(levels):
+
+                bid = (
+                    buy_depth[i]
+                    if i < len(buy_depth)
+                    else {}
+                )
+
+                ask = (
+                    sell_depth[i]
+                    if i < len(sell_depth)
+                    else {}
+                )
+
+                rows.append({
+                    "Level": i + 1,
+                    "Bid Quantity": bid.get("quantity", 0),
+                    "Bid Price": bid.get("price", 0),
+                    "Ask Price": ask.get("price", 0),
+                    "Ask Quantity": ask.get("quantity", 0)
+                })
+
+            if rows:
+
+                st.dataframe(
+                    pd.DataFrame(rows),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            else:
+                st.warning("Market depth unavailable")
+
+            st.info(
+                "Current instrument: NIFTY 50 INDEX. "
+                "This is not NIFTY FUTURES."
+            )
+
+        else:
+            st.warning("No market quote data received")
+
+
+# ==================================
+# LIQUIDITY MONITOR
+# ==================================
 
 st.divider()
 
@@ -191,24 +251,28 @@ st.subheader("LIQUIDITY MONITOR")
 
 a, b, c = st.columns(3)
 
-a.metric("Executed Buy", "Waiting")
-b.metric("Executed Sell", "Waiting")
-c.metric("Replenishment", "Waiting")
+a.metric("EXECUTED BUY", "Waiting")
+b.metric("EXECUTED SELL", "Waiting")
+c.metric("REPLENISHMENT", "Waiting")
 
 a, b, c = st.columns(3)
 
-a.metric("Remaining Ask", "Waiting")
-b.metric("Remaining Bid", "Waiting")
-c.metric("Cancellation", "Not calculated")
+a.metric("REMAINING ASK", "Waiting")
+b.metric("REMAINING BID", "Waiting")
+c.metric("CANCELLATION", "Not calculated")
 
-st.caption(
-    "Live WebSocket, NIFTY Futures DOM and liquidity calculations "
-    "will be added in the next development stage."
-)
 
-# --------------------------------
+# ==================================
 # REFRESH
-# --------------------------------
+# ==================================
+
+st.divider()
 
 if st.button("REFRESH MARKET DATA"):
     st.rerun()
+
+st.caption(
+    "Next: NIFTY Futures WebSocket, "
+    "30-Level DOM, Executed Buy/Sell, "
+    "Liquidity Heatmap."
+)

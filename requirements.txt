@@ -3,5 +3,5 @@ streamlit
 requests
 pandas
 streamlit-autorefresh
-upstox-python
+upstox-python-sdk
 plotly

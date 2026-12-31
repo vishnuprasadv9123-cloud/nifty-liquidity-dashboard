@@ -3,3 +3,5 @@ streamlit
 requests
 pandas
 streamlit-autorefresh
+upstox-python
+plotly

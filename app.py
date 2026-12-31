@@ -2,277 +2,227 @@
 import streamlit as st
 import requests
 import pandas as pd
+from datetime import date
+from streamlit_autorefresh import st_autorefresh
 
-# ==================================
-# PAGE SETTINGS
-# ==================================
-
+# ---------------- CONFIG ----------------
 st.set_page_config(
-    page_title="NIFTY Liquidity Monitor",
+    page_title="NIFTY Futures DOM",
     page_icon="📊",
     layout="wide"
 )
 
+API = "https://api.upstox.com"
+TOKEN = st.secrets.get("UPSTOX_ACCESS_TOKEN", "")
+
 st.markdown("""
 <style>
 .stApp {
-    background-color: #080d18;
-    color: white;
+    background: #0b111b;
+    color: #e8edf5;
 }
 [data-testid="stMetric"] {
-    background-color: #131d2d;
-    padding: 15px;
-    border-radius: 10px;
-    border: 1px solid #26364d;
+    background: #172333;
+    padding: 12px;
+    border-radius: 8px;
+}
+.dom {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 16px;
+}
+.dom th {
+    background: #26364b;
+    padding: 10px 5px;
+}
+.dom td {
+    padding: 9px 5px;
+    border-bottom: 1px solid #26364b;
+    text-align: center;
+}
+.bid {
+    color: #4ee0a0;
+    background: #12372f;
+    text-align: right !important;
+}
+.ask {
+    color: #ff8585;
+    background: #48262d;
+    text-align: right !important;
+}
+.price {
+    color: white;
+    font-weight: bold;
+    background: #1c2b40;
 }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("NIFTY FUTURES LIQUIDITY MONITOR")
-st.caption("UPSTOX ANALYTICS API")
+st.title("📊 NIFTY FUTURES — DOM LADDER")
+st.caption("Upstox Standard | 5-Level Market Depth")
 
-# ==================================
-# TOKEN
-# ==================================
+if not TOKEN:
+    st.error("UPSTOX_ACCESS_TOKEN Streamlit Secrets-ൽ കണ്ടെത്താനായില്ല.")
+    st.stop()
 
-access_token = st.secrets.get(
-    "UPSTOX_ACCESS_TOKEN", ""
-)
+HEADERS = {
+    "Authorization": f"Bearer {TOKEN}",
+    "Accept": "application/json"
+}
 
-# ==================================
-# SAFE FORMAT
-# ==================================
-
-def safe_number(value, decimals=0):
-    try:
-        if value is None:
-            return "N/A"
-
-        number = float(value)
-
-        if decimals == 0:
-            return f"{number:,.0f}"
-
-        return f"{number:,.{decimals}f}"
-
-    except (ValueError, TypeError):
-        return "N/A"
-
-
-# ==================================
-# MARKET QUOTE API
-# ==================================
-
-def get_market_quote(instrument_key):
-
-    url = (
-        "https://api.upstox.com/v2/"
-        "market-quote/quotes"
-    )
-
+# ---------------- FIND FUTURES ----------------
+@st.cache_data(ttl=300)
+def find_nifty_future(token):
     headers = {
-        "Authorization": "Bearer " + access_token,
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json"
     }
 
-    params = {
-        "instrument_key": instrument_key
-    }
-
-    try:
-        response = requests.get(
-            url,
-            headers=headers,
-            params=params,
-            timeout=15
-        )
-
-        if response.status_code != 200:
-            st.error(
-                "API Error: " +
-                str(response.status_code)
-            )
-            st.code(response.text)
-            return None
-
-        return response.json()
-
-    except requests.exceptions.RequestException as error:
-        st.error("Connection Error")
-        st.code(str(error))
-        return None
-
-    except ValueError:
-        st.error("Invalid API response")
-        return None
-
-
-# ==================================
-# CONNECTION
-# ==================================
-
-st.subheader("UPSTOX CONNECTION")
-
-if not access_token:
-
-    st.error("ACCESS TOKEN MISSING")
-    st.info("Check Streamlit Settings → Secrets")
-
-else:
-
-    st.success("Analytics Token detected")
-
-    quote = get_market_quote(
-        "NSE_INDEX|Nifty 50"
+    response = requests.get(
+        f"{API}/v2/instruments/search",
+        headers=headers,
+        params={
+            "query": "NIFTY",
+            "exchanges": "NSE",
+            "segments": "FO",
+            "instrument_types": "FUT",
+            "expiry": "near_month",
+            "page_number": 1,
+            "records": 30
+        },
+        timeout=15
     )
+    response.raise_for_status()
 
-    if quote:
+    items = response.json().get("data", [])
 
-        data = quote.get("data") or {}
+    futures = [
+        x for x in items
+        if x.get("segment") == "NSE_FO"
+        and x.get("instrument_type") == "FUT"
+        and x.get("underlying_symbol") == "NIFTY"
+    ]
 
-        if data:
+    futures.sort(key=lambda x: x.get("expiry", "9999-99-99"))
 
-            st.success("MARKET QUOTE RECEIVED")
+    if not futures:
+        raise ValueError("NIFTY Futures contract കണ്ടെത്താനായില്ല.")
 
-            market = next(iter(data.values()))
-
-            ltp = market.get("last_price")
-            volume = market.get("volume")
-            oi = market.get("oi")
-
-            depth = market.get("depth") or {}
-
-            buy_depth = depth.get("buy") or []
-            sell_depth = depth.get("sell") or []
-
-            best_bid = (
-                buy_depth[0].get("price")
-                if buy_depth else None
-            )
-
-            best_ask = (
-                sell_depth[0].get("price")
-                if sell_depth else None
-            )
-
-            # MARKET DATA
-
-            st.subheader("MARKET DATA")
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "NIFTY 50 LTP",
-                safe_number(ltp, 2)
-            )
-
-            c2.metric(
-                "BEST BID",
-                safe_number(best_bid, 2)
-            )
-
-            c3.metric(
-                "BEST ASK",
-                safe_number(best_ask, 2)
-            )
-
-            c4, c5 = st.columns(2)
-
-            c4.metric(
-                "VOLUME",
-                safe_number(volume)
-            )
-
-            c5.metric(
-                "OPEN INTEREST",
-                safe_number(oi)
-            )
-
-            # MARKET DEPTH
-
-            st.subheader("MARKET DEPTH")
-
-            rows = []
-
-            levels = max(
-                len(buy_depth),
-                len(sell_depth)
-            )
-
-            for i in range(levels):
-
-                bid = (
-                    buy_depth[i]
-                    if i < len(buy_depth)
-                    else {}
-                )
-
-                ask = (
-                    sell_depth[i]
-                    if i < len(sell_depth)
-                    else {}
-                )
-
-                rows.append({
-                    "Level": i + 1,
-                    "Bid Quantity": bid.get("quantity", 0),
-                    "Bid Price": bid.get("price", 0),
-                    "Ask Price": ask.get("price", 0),
-                    "Ask Quantity": ask.get("quantity", 0)
-                })
-
-            if rows:
-
-                st.dataframe(
-                    pd.DataFrame(rows),
-                    use_container_width=True,
-                    hide_index=True
-                )
-
-            else:
-                st.warning("Market depth unavailable")
-
-            st.info(
-                "Current instrument: NIFTY 50 INDEX. "
-                "This is not NIFTY FUTURES."
-            )
-
-        else:
-            st.warning("No market quote data received")
+    return futures[0]
 
 
-# ==================================
-# LIQUIDITY MONITOR
-# ==================================
+# ---------------- GET QUOTE ----------------
+def get_quote(instrument_key):
+    response = requests.get(
+        f"{API}/v2/market-quote/quotes",
+        headers=HEADERS,
+        params={"instrument_key": instrument_key},
+        timeout=15
+    )
+    response.raise_for_status()
 
-st.divider()
+    result = response.json().get("data", {})
 
-st.subheader("LIQUIDITY MONITOR")
+    if not result:
+        raise ValueError("Market quote ലഭിച്ചില്ല.")
 
-a, b, c = st.columns(3)
+    quote = next(iter(result.values()))
 
-a.metric("EXECUTED BUY", "Waiting")
-b.metric("EXECUTED SELL", "Waiting")
-c.metric("REPLENISHMENT", "Waiting")
-
-a, b, c = st.columns(3)
-
-a.metric("REMAINING ASK", "Waiting")
-b.metric("REMAINING BID", "Waiting")
-c.metric("CANCELLATION", "Not calculated")
+    return quote
 
 
-# ==================================
-# REFRESH
-# ==================================
+# ---------------- MAIN ----------------
+if st.button("🔄 Refresh Now"):
+    st.cache_data.clear()
 
-st.divider()
+try:
+    contract = find_nifty_future(TOKEN)
+    instrument_key = contract["instrument_key"]
+    quote = get_quote(instrument_key)
 
-if st.button("REFRESH MARKET DATA"):
-    st.rerun()
+    ltp = quote.get("last_price", 0) or 0
+    volume = quote.get("volume", 0) or 0
+    oi = quote.get("oi", 0) or 0
 
-st.caption(
-    "Next: NIFTY Futures WebSocket, "
-    "30-Level DOM, Executed Buy/Sell, "
-    "Liquidity Heatmap."
-)
+    depth = quote.get("depth", {})
+    bids = depth.get("buy", [])[:5]
+    asks = depth.get("sell", [])[:5]
+
+    # Best prices first
+    bids = sorted(bids, key=lambda x: x.get("price", 0), reverse=True)
+    asks = sorted(asks, key=lambda x: x.get("price", 0))
+
+    st.subheader(contract.get("trading_symbol", "NIFTY FUT"))
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("LTP", f"{ltp:,.2f}")
+    c2.metric("Volume", f"{int(volume):,}")
+    c3.metric("Open Interest", f"{int(oi):,}")
+
+    st.divider()
+
+    st.subheader("5-Level DOM Ladder")
+
+    rows = []
+
+    for i in range(5):
+        bid = bids[i] if i < len(bids) else {}
+        ask = asks[i] if i < len(asks) else {}
+
+        bid_price = bid.get("price", "")
+        bid_qty = bid.get("quantity", 0)
+        ask_price = ask.get("price", "")
+        ask_qty = ask.get("quantity", 0)
+
+        rows.append({
+            "Bid Quantity": f"{int(bid_qty):,}" if bid_qty else "—",
+            "Bid Price": f"{float(bid_price):,.2f}" if bid_price else "—",
+            "Ask Price": f"{float(ask_price):,.2f}" if ask_price else "—",
+            "Ask Quantity": f"{int(ask_qty):,}" if ask_qty else "—"
+        })
+
+    table = """
+    <table class="dom">
+    <tr>
+    <th style="color:#4ee0a0">BID QTY</th>
+    <th style="color:#4ee0a0">BID PRICE</th>
+    <th style="color:#ff8585">ASK PRICE</th>
+    <th style="color:#ff8585">ASK QTY</th>
+    </tr>
+    """
+
+    for r in rows:
+        table += f"""
+        <tr>
+        <td class="bid">{r['Bid Quantity']}</td>
+        <td class="price">{r['Bid Price']}</td>
+        <td class="price">{r['Ask Price']}</td>
+        <td class="ask">{r['Ask Quantity']}</td>
+        </tr>
+        """
+
+    table += "</table>"
+    st.markdown(table, unsafe_allow_html=True)
+
+    st.divider()
+
+    bid_total = sum(int(x.get("quantity", 0) or 0) for x in bids)
+    ask_total = sum(int(x.get("quantity", 0) or 0) for x in asks)
+
+    c1, c2 = st.columns(2)
+    c1.metric("Total Bid Quantity (5 levels)", f"{bid_total:,}")
+    c2.metric("Total Ask Quantity (5 levels)", f"{ask_total:,}")
+
+    st.caption(f"Instrument Key: {instrument_key}")
+    st.caption(f"Expiry: {contract.get('expiry', 'N/A')}")
+    st.caption("Data: Upstox REST Market Quote")
+
+except requests.HTTPError as e:
+    st.error(f"Upstox API Error: {e}")
+    st.info("Token, API access, അല്ലെങ്കിൽ instrument request പരിശോധിക്കണം.")
+
+except Exception as e:
+    st.error(f"Error: {e}")
+
+# Refresh every 3 seconds
+st_autorefresh(interval=3000, key="dom_refresh")

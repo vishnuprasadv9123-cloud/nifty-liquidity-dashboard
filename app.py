@@ -1,6 +1,5 @@
 
 import streamlit as st
-import pandas as pd
 import requests
 
 st.set_page_config(
@@ -9,14 +8,18 @@ st.set_page_config(
 )
 
 st.title("NIFTY FUTURES LIQUIDITY MONITOR")
-st.caption("Upstox API Dashboard - Initial Version")
+st.caption("Upstox API Authentication Test")
 
-# Upstox authentication
+# Read token from Streamlit Secrets
 access_token = st.secrets.get("UPSTOX_ACCESS_TOKEN", "")
 
-connected = False
+st.subheader("Upstox Connection")
 
-if access_token:
+if not access_token:
+    st.error("UPSTOX ACCESS TOKEN MISSING")
+    st.info("Check Streamlit Settings → Secrets")
+
+else:
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Accept": "application/json"
@@ -26,13 +29,24 @@ if access_token:
         response = requests.get(
             "https://api.upstox.com/v2/user/profile",
             headers=headers,
-            timeout=10
+            timeout=15
         )
 
-        connected = response.status_code == 200
+        if response.status_code == 200:
+            st.success("UPSTOX AUTHENTICATION SUCCESSFUL")
+            st.write("API connection is working.")
 
-    except requests.RequestException:
-        connected = False
+        else:
+            st.error("UPSTOX AUTHENTICATION FAILED")
+            st.error(f"HTTP Error: {response.status_code}")
+            st.code(response.text)
+
+    except requests.exceptions.RequestException as e:
+        st.error("Connection Error")
+        st.code(str(e))
+
+
+st.divider()
 
 st.subheader("Market Data")
 
@@ -45,17 +59,7 @@ with col2:
     st.metric("Best Bid", "Waiting")
 
 with col3:
-    st.metric(
-        "Market Status",
-        "Authenticated" if connected else "Disconnected"
-    )
-
-if connected:
-    st.success("Upstox API Authentication Successful")
-elif not access_token:
-    st.error("Upstox Access Token Missing")
-else:
-    st.error("Upstox Authentication Failed. Check token.")
+    st.metric("Market Status", "Not Connected")
 
 st.subheader("Order Flow")
 
@@ -80,4 +84,4 @@ with col2:
 with col3:
     st.metric("Replenishment", "0")
 
-st.info("Waiting for Upstox live market data connection.")
+st.info("Live NIFTY market data is not connected yet.")

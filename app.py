@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
@@ -6,7 +5,6 @@ import requests
 import gzip
 import json
 import threading
-import time
 import upstox_client
 
 from datetime import datetime
@@ -14,7 +12,7 @@ from collections import defaultdict, deque
 
 
 # =========================================================
-# PAGE CONFIG
+# PAGE CONFIGURATION
 # =========================================================
 
 st.set_page_config(
@@ -66,12 +64,6 @@ h2,h3 {
     color:white;
     border:1px solid #249BFF;
     border-radius:5px;
-}
-div[data-testid="stDataFrame"] {
-    border:1px solid #26374D;
-}
-small {
-    color:#91A7C0;
 }
 @media(max-width:700px) {
     .block-container {
@@ -128,19 +120,15 @@ class MarketData:
         self.executed_sell = 0
         self.neutral_volume = 0
 
-        self.initial_bid = {}
-        self.initial_ask = {}
+        self.last_trade_signature = None
 
         self.bid_added = defaultdict(int)
         self.ask_added = defaultdict(int)
-
         self.bid_pull = defaultdict(int)
         self.ask_pull = defaultdict(int)
 
         self.last_bid_depth = {}
         self.last_ask_depth = {}
-
-        self.last_trade_signature = None
 
         self.connected = False
         self.status = "DISCONNECTED"
@@ -162,7 +150,7 @@ market = get_market()
 
 
 # =========================================================
-# LOAD INSTRUMENT MASTER
+# LOAD UPSTOX INSTRUMENT MASTER
 # =========================================================
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -203,13 +191,19 @@ def parse_expiry(value):
 
             if number > 10**11:
                 result = pd.to_datetime(
-                    number, unit="ms", errors="coerce", utc=True
+                    number,
+                    unit="ms",
+                    errors="coerce",
+                    utc=True
                 )
                 return result.tz_convert(None)
 
             if number > 10**8:
                 result = pd.to_datetime(
-                    number, unit="s", errors="coerce", utc=True
+                    number,
+                    unit="s",
+                    errors="coerce",
+                    utc=True
                 )
                 return result.tz_convert(None)
 
@@ -224,13 +218,19 @@ def parse_expiry(value):
 
             if number > 10**11:
                 result = pd.to_datetime(
-                    number, unit="ms", errors="coerce", utc=True
+                    number,
+                    unit="ms",
+                    errors="coerce",
+                    utc=True
                 )
                 return result.tz_convert(None)
 
             if number > 10**8:
                 result = pd.to_datetime(
-                    number, unit="s", errors="coerce", utc=True
+                    number,
+                    unit="s",
+                    errors="coerce",
+                    utc=True
                 )
                 return result.tz_convert(None)
 
@@ -238,7 +238,9 @@ def parse_expiry(value):
             pass
 
         result = pd.to_datetime(
-            text, errors="coerce", utc=True
+            text,
+            errors="coerce",
+            utc=True
         )
 
         if pd.isna(result):
@@ -274,9 +276,17 @@ def get_nifty_futures():
             f"Instrument master missing columns: {missing}"
         )
 
-    segment = df["segment"].astype(str).str.upper().str.strip()
-    kind = df["instrument_type"].astype(str).str.upper().str.strip()
-    symbol = df["trading_symbol"].astype(str).str.upper().str.strip()
+    segment = (
+        df["segment"].astype(str).str.upper().str.strip()
+    )
+
+    kind = (
+        df["instrument_type"].astype(str).str.upper().str.strip()
+    )
+
+    symbol = (
+        df["trading_symbol"].astype(str).str.upper().str.strip()
+    )
 
     mask = (
         (segment == "NSE_FO") &
@@ -311,7 +321,9 @@ def get_nifty_futures():
 
     futures["expiry_date"] = futures["expiry"].apply(parse_expiry)
 
-    futures = futures[futures["expiry_date"].notna()].copy()
+    futures = futures[
+        futures["expiry_date"].notna()
+    ].copy()
 
     if futures.empty:
         raise ValueError(
@@ -320,9 +332,13 @@ def get_nifty_futures():
 
     today = pd.Timestamp.now().normalize()
 
-    futures["expiry_day"] = futures["expiry_date"].dt.normalize()
+    futures["expiry_day"] = (
+        futures["expiry_date"].dt.normalize()
+    )
 
-    upcoming = futures[futures["expiry_day"] >= today].copy()
+    upcoming = futures[
+        futures["expiry_day"] >= today
+    ].copy()
 
     if upcoming.empty:
         raise ValueError(
@@ -370,6 +386,7 @@ def object_to_dict(obj):
     if hasattr(obj, "__dict__"):
 
         try:
+
             result = {}
 
             for key, value in vars(obj).items():
@@ -391,7 +408,9 @@ def object_to_dict(obj):
 
 def find_value(data, names):
 
-    wanted = {str(x).lower() for x in names}
+    wanted = {
+        str(x).lower() for x in names
+    }
 
     if isinstance(data, dict):
 
@@ -458,9 +477,12 @@ def find_depth(data):
 def safe_float(value, default=0.0):
 
     try:
+
         if value is None:
             return default
+
         return float(value)
+
     except Exception:
         return default
 
@@ -468,9 +490,12 @@ def safe_float(value, default=0.0):
 def safe_int(value, default=0):
 
     try:
+
         if value is None:
             return default
+
         return int(float(value))
+
     except Exception:
         return default
 
@@ -495,29 +520,53 @@ def extract_depth(data):
             continue
 
         bid_price = safe_float(
-            find_value(item, ["bidP", "bidPrice", "bid_price"])
+            find_value(
+                item,
+                ["bidP", "bidPrice", "bid_price"]
+            )
         )
 
         bid_qty = safe_int(
-            find_value(item, ["bidQ", "bidQty", "bid_quantity"])
+            find_value(
+                item,
+                ["bidQ", "bidQty", "bid_quantity"]
+            )
         )
 
         ask_price = safe_float(
-            find_value(item, ["askP", "askPrice", "ask_price"])
+            find_value(
+                item,
+                ["askP", "askPrice", "ask_price"]
+            )
         )
 
         ask_qty = safe_int(
-            find_value(item, ["askQ", "askQty", "ask_quantity"])
+            find_value(
+                item,
+                ["askQ", "askQty", "ask_quantity"]
+            )
         )
 
         if bid_price > 0:
-            bids.append({"price": bid_price, "qty": bid_qty})
+            bids.append({
+                "price": bid_price,
+                "qty": bid_qty
+            })
 
         if ask_price > 0:
-            asks.append({"price": ask_price, "qty": ask_qty})
+            asks.append({
+                "price": ask_price,
+                "qty": ask_qty
+            })
 
-    bids.sort(key=lambda x: x["price"], reverse=True)
-    asks.sort(key=lambda x: x["price"])
+    bids.sort(
+        key=lambda x: x["price"],
+        reverse=True
+    )
+
+    asks.sort(
+        key=lambda x: x["price"]
+    )
 
     return bids, asks
 
@@ -536,11 +585,17 @@ def update_market(message):
             return
 
         ltp = safe_float(
-            find_value(payload, ["ltp", "lastPrice"])
+            find_value(
+                payload,
+                ["ltp", "lastPrice"]
+            )
         )
 
         ltq = safe_int(
-            find_value(payload, ["ltq", "lastTradedQty"])
+            find_value(
+                payload,
+                ["ltq", "lastTradedQty"]
+            )
         )
 
         ltt = find_value(
@@ -562,9 +617,6 @@ def update_market(message):
 
             now = datetime.now()
 
-            # Count a trade only when its signature changes.
-            # If the feed does not provide a trade timestamp,
-            # repeated LTQ values cannot be reliably deduplicated.
             signature = (ltp, ltq, str(ltt))
 
             is_new_trade = (
@@ -612,20 +664,17 @@ def update_market(message):
 
                 market.profile[bucket] += ltq
 
-            # Current depth snapshots
             current_bids = {
-                x["price"]: x["qty"] for x in bids
+                x["price"]: x["qty"]
+                for x in bids
             }
 
             current_asks = {
-                x["price"]: x["qty"] for x in asks
+                x["price"]: x["qty"]
+                for x in asks
             }
 
-            # Bid changes
             for price, qty in current_bids.items():
-
-                if price not in market.initial_bid:
-                    market.initial_bid[price] = qty
 
                 old_qty = market.last_bid_depth.get(price, qty)
 
@@ -635,11 +684,7 @@ def update_market(message):
                 elif qty < old_qty:
                     market.bid_pull[price] += old_qty - qty
 
-            # Ask changes
             for price, qty in current_asks.items():
-
-                if price not in market.initial_ask:
-                    market.initial_ask[price] = qty
 
                 old_qty = market.last_ask_depth.get(price, qty)
 
@@ -664,7 +709,7 @@ def update_market(message):
 
 
 # =========================================================
-# CONNECT UPSTOX
+# CONNECT UPSTOX WEBSOCKET
 # =========================================================
 
 def connect_upstox(access_token, instrument_key):
@@ -780,7 +825,7 @@ def disconnect_upstox():
 
 
 # =========================================================
-# SIDEBAR
+# SIDEBAR CONNECTION SETTINGS
 # =========================================================
 
 with st.sidebar:
@@ -793,7 +838,7 @@ with st.sidebar:
     )
 
     st.caption(
-        "Access token GitHub-ൽ upload ചെയ്യരുത്."
+        "Never upload your access token to GitHub."
     )
 
     try:
@@ -835,7 +880,7 @@ with st.sidebar:
     st.write("Exchange: NSE_FO")
     st.write("Instrument: NIFTY FUTURES")
     st.write("Feed mode: FULL")
-    st.write("Displayed depth: Upstox feed levels")
+    st.write("DOM: NORMAL")
 
 
 if connect_button:
@@ -844,10 +889,14 @@ if connect_button:
         st.error("Enter your Upstox Access Token.")
 
     elif not instrument_key:
-        st.error("NIFTY Futures instrument was not found.")
+        st.error("NIFTY Futures instrument not found.")
 
     else:
-        connect_upstox(access_token, instrument_key)
+        connect_upstox(
+            access_token,
+            instrument_key
+        )
+
 
 if disconnect_button:
     disconnect_upstox()
@@ -858,6 +907,7 @@ if disconnect_button:
 # =========================================================
 
 try:
+
     from streamlit_autorefresh import st_autorefresh
 
     st_autorefresh(
@@ -866,19 +916,10 @@ try:
     )
 
 except ImportError:
+
     st.warning(
         "Install streamlit-autorefresh in requirements.txt."
     )
 
 
-# =========================================================
-# COPY MARKET DATA SAFELY
-# =========================================================
-
-with market.lock:
-
-    ltp = market.ltp
-    ltq = market.ltq
-
-    bids = list(market.bids)
-    asks = list(market.asks)
+# =================================================

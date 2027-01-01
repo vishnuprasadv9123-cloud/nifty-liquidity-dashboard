@@ -881,4 +881,4 @@ with market.lock:
     ltq = market.ltq
 
     bids = list(market.bids)
-    asks = list(mar
+    asks = list(market.asks)

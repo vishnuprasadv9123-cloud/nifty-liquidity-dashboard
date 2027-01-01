@@ -835,5 +835,9 @@ if trades_data:
         Sell=("sell_volume", "sum")
     ).reset_index()
 
-    footprint["Delta"] = (
+    
+footprint["Delta"] = (
+    footprint["Buy"] - footprint["Sell"]
+)
+
       

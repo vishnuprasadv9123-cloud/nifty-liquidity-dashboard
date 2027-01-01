@@ -5,3 +5,4 @@ plotly
 requests
 upstox-python-sdk
 streamlit-autorefresh
+protobuf

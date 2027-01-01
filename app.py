@@ -7,103 +7,80 @@ import gzip
 import json
 import time
 import threading
+import queue
 import upstox_client
+import math
 
 from datetime import datetime
 from collections import defaultdict, deque
-from streamlit_autorefresh import st_autorefresh
-
 
 # =========================================================
-# PAGE CONFIGURATION
+# PAGE CONFIG
 # =========================================================
 
 st.set_page_config(
-    page_title="NIFTY Futures Bloomberg Terminal",
+    page_title="NIFTY FUTURES LIQUIDITY TERMINAL",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-
-# =========================================================
-# BLOOMBERG-STYLE THEME
-# =========================================================
-
 st.markdown("""
 <style>
 .stApp {
-    background-color: #080B12;
-    color: #E6EDF3;
+    background:#080B12;
+    color:#E6EDF3;
 }
-
 [data-testid="stHeader"] {
-    background-color: #080B12;
+    background:#080B12;
 }
-
 .block-container {
-    padding-top: 0.5rem;
-    padding-bottom: 0.5rem;
-    padding-left: 0.8rem;
-    padding-right: 0.8rem;
+    padding-top:.5rem;
+    padding-bottom:.5rem;
+    padding-left:.5rem;
+    padding-right:.5rem;
 }
-
 h1 {
-    color: #FFD43B !important;
-    font-size: 25px !important;
-    font-weight: 800 !important;
+    color:#FFD43B !important;
+    font-size:22px !important;
 }
-
-h2, h3 {
-    color: #00C8FF !important;
+h2,h3 {
+    color:#00C8FF !important;
 }
-
-p, label {
-    color: #D5DCE5;
-}
-
 [data-testid="stMetric"] {
-    background: #111B2A;
-    border: 1px solid #34445B;
-    border-radius: 5px;
-    padding: 7px;
+    background:#111B2A;
+    border:1px solid #34445B;
+    border-radius:5px;
+    padding:6px;
 }
-
 [data-testid="stMetricLabel"] {
-    color: #8FA7C2 !important;
-    font-size: 11px !important;
+    color:#91A7C0 !important;
+    font-size:10px !important;
 }
-
 [data-testid="stMetricValue"] {
-    color: #FFD43B !important;
-    font-size: 21px !important;
+    color:#FFD43B !important;
+    font-size:18px !important;
 }
-
-[data-testid="stDataFrame"] {
-    border: 1px solid #34445B;
-    border-radius: 5px;
-}
-
 [data-testid="stSidebar"] {
-    background: #0D1420;
+    background:#0D1420;
 }
-
-hr {
-    border-color: #34445B;
-}
-
 .stButton button {
-    background: #173653;
-    color: white;
-    border: 1px solid #249BFF;
-    font-weight: bold;
+    background:#173653;
+    color:white;
+    border:1px solid #249BFF;
 }
-
-.stButton button:hover {
-    background: #20527D;
-    color: white;
+div[data-testid="stDataFrame"] {
+    border:1px solid #26364B;
 }
-
+small {
+    color:#91A7C0;
+}
+@media(max-width:700px) {
+    .block-container {
+        padding-left:.25rem;
+        padding-right:.25rem;
+    }
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -118,9 +95,67 @@ MASTER_URL = (
 )
 
 REFRESH_MS = 1500
-MAX_TICKS = 10000
+MAX_TICKS = 15000
 MAX_TAPE = 100
 PROFILE_BUCKET = 5
+
+
+# =========================================================
+# MARKET DATA STORAGE
+# =========================================================
+
+class MarketData:
+
+    def __init__(self):
+
+        self.lock = threading.RLock()
+
+        self.ltp = 0.0
+        self.ltq = 0
+        self.previous_ltp = 0.0
+
+        self.bids = []
+        self.asks = []
+
+        self.ticks = deque(maxlen=MAX_TICKS)
+        self.tape = deque(maxlen=MAX_TAPE)
+
+        self.profile = defaultdict(int)
+
+        self.executed_buy = 0
+        self.executed_sell = 0
+        self.neutral_volume = 0
+
+        self.initial_bid = {}
+        self.initial_ask = {}
+
+        self.bid_added = defaultdict(int)
+        self.ask_added = defaultdict(int)
+
+        self.bid_pull = defaultdict(int)
+        self.ask_pull = defaultdict(int)
+
+        self.last_bid_depth = {}
+        self.last_ask_depth = {}
+
+        self.connected = False
+        self.status = "DISCONNECTED"
+        self.error = None
+
+        self.streamer = None
+        self.instrument_key = None
+        self.token_signature = None
+
+        self.last_update = None
+
+
+@st.cache_resource
+def get_market():
+
+    return MarketData()
+
+
+market = get_market()
 
 
 # =========================================================
@@ -128,7 +163,7 @@ PROFILE_BUCKET = 5
 # =========================================================
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_nifty_future():
+def load_instruments():
 
     response = requests.get(
         MASTER_URL,
@@ -137,18 +172,55 @@ def get_nifty_future():
 
     response.raise_for_status()
 
-    raw = gzip.decompress(response.content)
+    try:
+        raw = gzip.decompress(response.content)
+    except OSError:
+        raw = response.content
 
-    instruments = json.loads(
-        raw.decode("utf-8")
+    return pd.DataFrame(
+        json.loads(raw.decode("utf-8"))
     )
 
-    df = pd.DataFrame(instruments)
+
+def parse_expiry(value):
+
+    try:
+
+        if pd.isna(value):
+            return pd.NaT
+
+        text = str(value).strip()
+
+        if text.isdigit():
+
+            number = int(text)
+
+            unit = "ms" if number > 10**11 else "s"
+
+            return pd.to_datetime(
+                number,
+                unit=unit,
+                errors="coerce"
+            )
+
+        return pd.to_datetime(
+            text,
+            errors="coerce"
+        )
+
+    except Exception:
+
+        return pd.NaT
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def get_nifty_futures():
+
+    df = load_instruments()
 
     required = [
         "segment",
         "instrument_type",
-        "underlying_symbol",
         "instrument_key",
         "trading_symbol",
         "expiry"
@@ -160,46 +232,59 @@ def get_nifty_future():
     ]
 
     if missing:
+
         raise ValueError(
-            f"Missing instrument columns: {missing}"
+            "Instrument master missing columns: "
+            + str(missing)
         )
 
-    futures = df[
-        (df["segment"].astype(str).str.upper() == "NSE_FO") &
-        (df["instrument_type"].astype(str).str.upper() == "FUT") &
-        (df["underlying_symbol"].astype(str).str.upper() == "NIFTY")
-    ].copy()
+    segment = (
+        df["segment"]
+        .astype(str)
+        .str.upper()
+    )
+
+    instrument_type = (
+        df["instrument_type"]
+        .astype(str)
+        .str.upper()
+    )
+
+    if "underlying_symbol" in df.columns:
+
+        underlying = (
+            df["underlying_symbol"]
+            .astype(str)
+            .str.upper()
+        )
+
+        mask = (
+            (segment == "NSE_FO") &
+            (instrument_type == "FUT") &
+            (underlying == "NIFTY")
+        )
+
+    else:
+
+        symbol = (
+            df["trading_symbol"]
+            .astype(str)
+            .str.upper()
+        )
+
+        mask = (
+            (segment == "NSE_FO") &
+            (instrument_type == "FUT") &
+            symbol.str.startswith("NIFTY")
+        )
+
+    futures = df[mask].copy()
 
     if futures.empty:
+
         raise ValueError(
-            "NIFTY Futures not found. "
-            "Instrument master fields need inspection."
+            "NIFTY Futures not found in instrument master."
         )
-
-    def parse_expiry(value):
-
-        if pd.isna(value):
-            return pd.NaT
-
-        try:
-
-            text = str(value).strip()
-
-            if text.isdigit():
-
-                return pd.to_datetime(
-                    int(text),
-                    unit="ms",
-                    errors="coerce"
-                )
-
-            return pd.to_datetime(
-                text,
-                errors="coerce"
-            )
-
-        except Exception:
-            return pd.NaT
 
     futures["expiry_date"] = (
         futures["expiry"].apply(parse_expiry)
@@ -210,169 +295,219 @@ def get_nifty_future():
     futures = futures[
         futures["expiry_date"].notna() &
         (futures["expiry_date"] >= today)
-    ].copy()
+    ]
+
+    if futures.empty:
+
+        raise ValueError(
+            "No upcoming NIFTY Futures expiry found."
+        )
 
     futures = futures.sort_values("expiry_date")
 
-    if futures.empty:
-        raise ValueError(
-            "No valid upcoming NIFTY Futures expiry found."
-        )
-
-    first = futures.iloc[0]
-
-    return (
-        str(first["instrument_key"]),
-        str(first["trading_symbol"])
-    )
+    return futures
 
 
 # =========================================================
-# MARKET STATE
+# GENERIC DATA CONVERSION
 # =========================================================
 
-class MarketData:
+def object_to_dict(obj):
 
-    def __init__(self):
+    if obj is None:
+        return {}
 
-        self.ltp = 0.0
-        self.ltq = 0
+    if isinstance(obj, dict):
+        return obj
 
-        self.bids = []
-        self.asks = []
-
-        self.ticks = deque(maxlen=MAX_TICKS)
-        self.tape = deque(maxlen=MAX_TAPE)
-
-        self.executed_buy = 0
-        self.executed_sell = 0
-        self.neutral_volume = 0
-
-        self.connected = False
-        self.status = "DISCONNECTED"
-        self.error = None
-
-        self.streamer = None
-        self.instrument_key = None
-        self.token_signature = None
-
-        self.depth_history = {
-            "bids": {},
-            "asks": {}
-        }
-
-        self.profile = defaultdict(int)
-
-        self.lock = threading.RLock()
-
-
-@st.cache_resource
-def get_market():
-    return MarketData()
-
-
-market = get_market()
-
-
-# =========================================================
-# CONVERT SDK OBJECTS TO PYTHON DICTIONARIES
-# =========================================================
-
-def to_dict(value):
-
-    if isinstance(value, dict):
-
-        return {
-            k: to_dict(v)
-            for k, v in value.items()
-        }
-
-    if isinstance(value, (list, tuple)):
+    if isinstance(obj, list):
 
         return [
-            to_dict(v)
-            for v in value
+            object_to_dict(x)
+            for x in obj
         ]
 
-    if hasattr(value, "to_dict"):
+    if hasattr(obj, "DESCRIPTOR"):
 
         try:
-            return to_dict(value.to_dict())
+
+            from google.protobuf.json_format import MessageToDict
+
+            return MessageToDict(
+                obj,
+                preserving_proto_field_name=False
+            )
+
         except Exception:
             pass
 
-    if hasattr(value, "__dict__"):
+    if hasattr(obj, "to_dict"):
 
         try:
-            return to_dict(vars(value))
+            return obj.to_dict()
         except Exception:
             pass
 
-    return value
+    if hasattr(obj, "__dict__"):
+
+        try:
+
+            result = {}
+
+            for key, value in vars(obj).items():
+
+                if not key.startswith("_"):
+
+                    result[key] = object_to_dict(value)
+
+            return result
+
+        except Exception:
+            pass
+
+    return obj
+
+
+def find_value(data, names):
+
+    wanted = {
+        str(x).lower()
+        for x in names
+    }
+
+    if isinstance(data, dict):
+
+        for key, value in data.items():
+
+            if str(key).lower() in wanted:
+                return value
+
+        for value in data.values():
+
+            found = find_value(value, names)
+
+            if found is not None:
+                return found
+
+    elif isinstance(data, list):
+
+        for value in data:
+
+            found = find_value(value, names)
+
+            if found is not None:
+                return found
+
+    return None
+
+
+def find_depth(data):
+
+    if isinstance(data, dict):
+
+        for key, value in data.items():
+
+            if str(key).lower() in (
+                "bidaskquote",
+                "bid_ask_quote",
+                "bidaskquotes"
+            ):
+
+                if isinstance(value, list):
+                    return value
+
+            result = find_depth(value)
+
+            if result is not None:
+                return result
+
+    elif isinstance(data, list):
+
+        for value in data:
+
+            result = find_depth(value)
+
+            if result is not None:
+                return result
+
+    return None
+
+
+def safe_float(value, default=0.0):
+
+    try:
+
+        if value is None:
+            return default
+
+        return float(value)
+
+    except Exception:
+
+        return default
+
+
+def safe_int(value, default=0):
+
+    try:
+
+        if value is None:
+            return default
+
+        return int(float(value))
+
+    except Exception:
+
+        return default
 
 
 # =========================================================
-# EXTRACT LTP
+# DEPTH PARSER
 # =========================================================
 
-def extract_ltp(feed):
+def extract_depth(data):
 
-    full = feed.get("fullFeed", {})
-
-    market_feed = full.get("marketFF", {})
-
-    ltpc = market_feed.get("ltpc", {})
-
-    ltp = float(ltpc.get("ltp", 0) or 0)
-
-    ltq = int(ltpc.get("ltq", 0) or 0)
-
-    return ltp, ltq
-
-
-# =========================================================
-# EXTRACT DEPTH
-# =========================================================
-
-def extract_depth(feed):
-
-    full = feed.get("fullFeed", {})
-
-    market_feed = full.get("marketFF", {})
-
-    market_level = market_feed.get(
-        "marketLevel", {}
-    )
-
-    quotes = market_level.get(
-        "bidAskQuote", []
-    )
+    depth = find_depth(data)
 
     bids = []
     asks = []
 
-    for quote in quotes:
+    if not depth:
+        return bids, asks
 
-        quote = to_dict(quote)
+    for item in depth:
 
-        bp = float(quote.get("bidP", 0) or 0)
-        bq = int(quote.get("bidQ", 0) or 0)
+        if not isinstance(item, dict):
+            continue
 
-        ap = float(quote.get("askP", 0) or 0)
-        aq = int(quote.get("askQ", 0) or 0)
+        bid_price = safe_float(
+            find_value(item, ["bidP", "bidPrice", "bid_price"])
+        )
 
-        if bp > 0:
+        bid_qty = safe_int(
+            find_value(item, ["bidQ", "bidQty", "bid_quantity"])
+        )
+
+        ask_price = safe_float(
+            find_value(item, ["askP", "askPrice", "ask_price"])
+        )
+
+        ask_qty = safe_int(
+            find_value(item, ["askQ", "askQty", "ask_quantity"])
+        )
+
+        if bid_price > 0:
 
             bids.append({
-                "price": bp,
-                "qty": bq
+                "price": bid_price,
+                "qty": bid_qty
             })
 
-        if ap > 0:
+        if ask_price > 0:
 
             asks.append({
-                "price": ap,
-                "qty": aq
+                "price": ask_price,
+                "qty": ask_qty
             })
 
     bids.sort(
@@ -388,503 +523,704 @@ def extract_depth(feed):
 
 
 # =========================================================
-# LIQUIDITY TRACKING
+# MARKET DATA UPDATE
 # =========================================================
 
-def update_liquidity(
-    bids,
-    asks,
-    ltp,
-    ltq,
-    previous_ltp
-):
+def update_market(data):
 
-    for side, rows in [
-        ("bids", bids),
-        ("asks", asks)
-    ]:
+    try:
 
-        old_data = market.depth_history[side]
+        payload = object_to_dict(data)
 
-        new_data = {}
-
-        for row in rows:
-
-            price = round(row["price"], 2)
-
-            qty = int(row["qty"])
-
-            previous = old_data.get(price)
-
-            if previous is None:
-
-                new_data[price] = {
-                    "initial": qty,
-                    "remaining": qty,
-                    "added": 0,
-                    "executed": 0,
-                    "replenishment": 0,
-                    "pulling": 0,
-                    "qty": qty
-                }
-
-                continue
-
-            old_qty = int(previous["qty"])
-
-            added = max(
-                0,
-                qty - old_qty
-            )
-
-            decrease = max(
-                0,
-                old_qty - qty
-            )
-
-            executed = 0
-
-            # Estimated execution attribution only.
-            if abs(price - ltp) < 0.011:
-
-                if side == "asks" and ltp > previous_ltp:
-                    executed = min(old_qty, ltq)
-
-                elif side == "bids" and ltp < previous_ltp:
-                    executed = min(old_qty, ltq)
-
-            pulling = max(
-                0,
-                decrease - executed
-            )
-
-            new_data[price] = {
-
-                "initial": previous["initial"],
-
-                "remaining": qty,
-
-                "added": previous["added"] + added,
-
-                "executed": previous["executed"] + executed,
-
-                "replenishment": added,
-
-                "pulling": pulling,
-
-                "qty": qty
-            }
-
-        market.depth_history[side] = new_data
-
-
-# =========================================================
-# WEBSOCKET CALLBACKS
-# =========================================================
-
-def on_open(*args):
-
-    with market.lock:
-
-        market.connected = True
-
-        market.status = "CONNECTED"
-
-        market.error = None
-
-
-def on_error(error, *args):
-
-    with market.lock:
-
-        market.connected = False
-
-        market.status = "ERROR"
-
-        market.error = str(error)
-
-
-def on_close(*args):
-
-    with market.lock:
-
-        market.connected = False
-
-        market.status = "DISCONNECTED"
-
-
-def on_message(message, *args):
-
-    payload = to_dict(message)
-
-    if isinstance(payload, str):
-
-        try:
-            payload = json.loads(payload)
-
-        except Exception:
+        if not isinstance(payload, dict):
             return
 
-    if not isinstance(payload, dict):
-        return
+        ltp = safe_float(
+            find_value(payload, ["ltp", "lastPrice"])
+        )
 
-    feeds = payload.get("feeds", {})
+        ltq = safe_int(
+            find_value(payload, ["ltq", "lastTradedQty"])
+        )
 
-    if not isinstance(feeds, dict):
-        return
+        bids, asks = extract_depth(payload)
 
-    for key, raw_feed in feeds.items():
+        with market.lock:
 
-        if key != market.instrument_key:
-            continue
+            previous = market.ltp
 
-        try:
+            if ltp > 0:
 
-            feed = to_dict(raw_feed)
+                market.previous_ltp = previous
+                market.ltp = ltp
 
-            ltp, ltq = extract_ltp(feed)
+            market.ltq = ltq
 
-            bids, asks = extract_depth(feed)
+            now = datetime.now()
 
-            with market.lock:
+            if ltp > 0 and ltq > 0:
 
-                previous_ltp = market.ltp
+                side = "NEUTRAL"
 
-                if ltp > 0:
+                if previous > 0:
 
-                    side = "NEUTRAL"
+                    if ltp > previous:
 
-                    if previous_ltp > 0:
+                        side = "BUY"
 
-                        if ltp > previous_ltp:
+                        market.executed_buy += ltq
 
-                            side = "BUY"
+                    elif ltp < previous:
 
-                            market.executed_buy += ltq
+                        side = "SELL"
 
-                        elif ltp < previous_ltp:
+                        market.executed_sell += ltq
 
-                            side = "SELL"
+                    else:
 
-                            market.executed_sell += ltq
+                        market.neutral_volume += ltq
 
-                        else:
+                market.tape.appendleft({
 
-                            market.neutral_volume += ltq
+                    "time": now.strftime("%H:%M:%S"),
 
-                    market.ltp = ltp
+                    "price": ltp,
 
-                    market.ltq = ltq
+                    "qty": ltq,
 
-                    market.ticks.append({
+                    "side": side
 
-                        "time": time.time(),
+                })
 
-                        "price": ltp,
+                market.ticks.append({
 
-                        "qty": ltq,
+                    "time": now,
 
-                        "side": side
-                    })
+                    "price": ltp,
 
-                    market.tape.appendleft({
+                    "qty": ltq
 
-                        "Time": datetime.now().strftime("%H:%M:%S"),
+                })
 
-                        "Price": ltp,
+                bucket = (
+                    round(ltp / PROFILE_BUCKET)
+                    * PROFILE_BUCKET
+                )
 
-                        "Qty": ltq,
+                market.profile[bucket] += ltq
 
-                        "Side": side
-                    })
+            # ---------------------------------------------
+            # LIQUIDITY SNAPSHOT COMPARISON
+            # ---------------------------------------------
 
-                    if ltq > 0:
+            current_bids = {
+                x["price"]: x["qty"]
+                for x in bids
+            }
 
-                        bucket = (
-                            round(ltp / PROFILE_BUCKET)
-                            * PROFILE_BUCKET
-                        )
+            current_asks = {
+                x["price"]: x["qty"]
+                for x in asks
+            }
 
-                        market.profile[bucket] += ltq
+            # BID SIDE
 
-                if bids or asks:
+            for price, qty in current_bids.items():
 
-                    market.bids = bids
+                if price not in market.initial_bid:
 
-                    market.asks = asks
+                    market.initial_bid[price] = qty
 
-                    update_liquidity(
-                        bids,
-                        asks,
-                        ltp,
-                        ltq,
-                        previous_ltp
+                old_qty = market.last_bid_depth.get(
+                    price,
+                    qty
+                )
+
+                if qty > old_qty:
+
+                    market.bid_added[price] += (
+                        qty - old_qty
                     )
 
-        except Exception as e:
+                elif qty < old_qty:
 
-            with market.lock:
-                market.error = f"Feed parsing error: {e}"
+                    market.bid_pull[price] += (
+                        old_qty - qty
+                    )
+
+            # ASK SIDE
+
+            for price, qty in current_asks.items():
+
+                if price not in market.initial_ask:
+
+                    market.initial_ask[price] = qty
+
+                old_qty = market.last_ask_depth.get(
+                    price,
+                    qty
+                )
+
+                if qty > old_qty:
+
+                    market.ask_added[price] += (
+                        qty - old_qty
+                    )
+
+                elif qty < old_qty:
+
+                    market.ask_pull[price] += (
+                        old_qty - qty
+                    )
+
+            market.last_bid_depth = current_bids
+            market.last_ask_depth = current_asks
+
+            market.bids = bids
+            market.asks = asks
+
+            market.last_update = now
+
+    except Exception as e:
+
+        with market.lock:
+            market.error = str(e)
 
 
 # =========================================================
-# CONNECT UPSTOX
+# UPSTOX CONNECTION
 # =========================================================
 
-def connect_feed(token, instrument_key):
-
-    token_signature = hash(token)
-
-    if (
-        market.streamer is not None
-        and market.instrument_key == instrument_key
-        and market.token_signature == token_signature
-    ):
-        return
-
-    if market.streamer is not None:
-
-        try:
-            market.streamer.disconnect()
-        except Exception:
-            pass
-
-    configuration = upstox_client.Configuration()
-
-    configuration.access_token = token
-
-    api_client = upstox_client.ApiClient(
-        configuration
-    )
-
-    streamer = upstox_client.MarketDataStreamerV3(
-        api_client,
-        [instrument_key],
-        "full"
-    )
-
-    streamer.on("open", on_open)
-
-    streamer.on("message", on_message)
-
-    streamer.on("error", on_error)
-
-    streamer.on("close", on_close)
+def connect_upstox(access_token, instrument_key):
 
     with market.lock:
 
-        market.streamer = streamer
+        if (
+            market.connected and
+            market.instrument_key == instrument_key and
+            market.token_signature == hash(access_token)
+        ):
 
-        market.instrument_key = instrument_key
+            return
 
-        market.token_signature = token_signature
+        old_streamer = market.streamer
 
+        market.streamer = None
         market.connected = False
 
         market.status = "CONNECTING"
 
-        market.error = None
+        market.instrument_key = instrument_key
+        market.token_signature = hash(access_token)
 
-    streamer.connect()
+    if old_streamer is not None:
 
+        try:
+            old_streamer.disconnect()
+        except Exception:
+            pass
 
-# =========================================================
-# NORMAL UPSTOX DOM
-# =========================================================
+    def worker():
 
-def create_normal_dom():
+        try:
 
-    with market.lock:
+            configuration = (
+                upstox_client.Configuration()
+            )
 
-        bids = list(market.bids)
+            configuration.access_token = access_token
 
-        asks = list(market.asks)
+            api_client = (
+                upstox_client.ApiClient(configuration)
+            )
 
-    rows = []
+            streamer = (
+                upstox_client.MarketDataStreamerV3(
+                    api_client,
+                    [instrument_key],
+                    "full"
+                )
+            )
 
-    count = max(
-        len(bids),
-        len(asks)
+            with market.lock:
+                market.streamer = streamer
+
+            def on_open():
+
+                with market.lock:
+
+                    market.connected = True
+                    market.status = "CONNECTED"
+                    market.error = None
+
+            def on_message(message):
+
+                update_market(message)
+
+            def on_error(error):
+
+                with market.lock:
+
+                    market.connected = False
+                    market.status = "ERROR"
+                    market.error = str(error)
+
+            def on_close(*args):
+
+                with market.lock:
+
+                    market.connected = False
+                    market.status = "DISCONNECTED"
+
+            streamer.on("open", on_open)
+            streamer.on("message", on_message)
+            streamer.on("error", on_error)
+            streamer.on("close", on_close)
+
+            streamer.connect()
+
+        except Exception as e:
+
+            with market.lock:
+
+                market.connected = False
+                market.status = "ERROR"
+                market.error = str(e)
+
+    thread = threading.Thread(
+        target=worker,
+        daemon=True
     )
 
-    for i in range(count):
+    thread.start()
 
-        bid = bids[i] if i < len(bids) else {}
 
-        ask = asks[i] if i < len(asks) else {}
+# =========================================================
+# SIDEBAR
+# =========================================================
 
-        rows.append({
+with st.sidebar:
 
-            "BID QTY": bid.get("qty", ""),
+    st.title("CONNECTION SETTINGS")
 
-            "BID": round(
-                bid.get("price", 0), 2
-            ) if bid else "",
+    access_token = st.text_input(
+        "Upstox Access Token",
+        type="password"
+    )
 
-            "ASK": round(
-                ask.get("price", 0), 2
-            ) if ask else "",
+    st.caption(
+        "Do not publish your access token in GitHub."
+    )
 
-            "ASK QTY": ask.get("qty", "")
+    connect_button = st.button(
+        "CONNECT LIVE DATA",
+        use_container_width=True
+    )
 
-        })
+    disconnect_button = st.button(
+        "DISCONNECT",
+        use_container_width=True
+    )
 
-    return pd.DataFrame(rows)
+    st.divider()
+
+    st.write("Data mode: FULL")
+    st.write("Exchange: NSE_FO")
+    st.write("Instrument: NIFTY FUTURES")
+
+    if disconnect_button:
+
+        with market.lock:
+
+            streamer = market.streamer
+
+            market.streamer = None
+            market.connected = False
+            market.status = "DISCONNECTED"
+
+        if streamer is not None:
+
+            try:
+                streamer.disconnect()
+            except Exception:
+                pass
+
+
+# =========================================================
+# INSTRUMENT SELECTION
+# =========================================================
+
+st.title("NIFTY FUTURES | LIQUIDITY TERMINAL")
+
+try:
+
+    futures = get_nifty_futures()
+
+    symbols = futures[
+        "trading_symbol"
+    ].tolist()
+
+    selected_symbol = st.selectbox(
+        "Select NIFTY Futures Contract",
+        symbols,
+        index=0
+    )
+
+    selected_row = futures[
+        futures["trading_symbol"] == selected_symbol
+    ].iloc[0]
+
+    instrument_key = str(
+        selected_row["instrument_key"]
+    )
+
+    if connect_button:
+
+        if not access_token.strip():
+
+            st.error("Enter your Upstox access token.")
+
+        else:
+
+            connect_upstox(
+                access_token.strip(),
+                instrument_key
+            )
+
+except Exception as e:
+
+    st.error(
+        "Instrument lookup error: " + str(e)
+    )
+
+    st.stop()
+
+
+# =========================================================
+# REFRESH
+# =========================================================
+
+st_autorefresh(
+    interval=REFRESH_MS,
+    key="market_refresh"
+)
+
+
+# =========================================================
+# SNAPSHOT
+# =========================================================
+
+with market.lock:
+
+    ltp = market.ltp
+    ltq = market.ltq
+
+    bids = list(market.bids)
+    asks = list(market.asks)
+
+    tape = list(market.tape)
+    ticks = list(market.ticks)
+
+    profile = dict(market.profile)
+
+    buy_volume = market.executed_buy
+    sell_volume = market.executed_sell
+    neutral_volume = market.neutral_volume
+
+    status = market.status
+    error = market.error
+
+    bid_added = dict(market.bid_added)
+    ask_added = dict(market.ask_added)
+
+    bid_pull = dict(market.bid_pull)
+    ask_pull = dict(market.ask_pull)
+
+    initial_bid = dict(market.initial_bid)
+    initial_ask = dict(market.initial_ask)
+
+
+# =========================================================
+# CONNECTION STATUS
+# =========================================================
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+
+    st.metric(
+        "CONNECTION",
+        status
+    )
+
+with col2:
+
+    st.metric(
+        "NIFTY FUTURES LTP",
+        f"{ltp:,.2f}"
+    )
+
+with col3:
+
+    st.metric(
+        "LAST TRADED QTY",
+        f"{ltq:,}"
+    )
+
+if error:
+
+    st.warning(
+        "Feed diagnostic: " + str(error)
+    )
+
+
+# =========================================================
+# MARKET PRESSURE
+# =========================================================
+
+total_volume = buy_volume + sell_volume
+
+if total_volume > 0:
+
+    buy_percent = (
+        buy_volume / total_volume
+    ) * 100
+
+    sell_percent = (
+        sell_volume / total_volume
+    ) * 100
+
+else:
+
+    buy_percent = 0
+    sell_percent = 0
+
+
+st.subheader("MARKET PRESSURE")
+
+p1, p2, p3 = st.columns(3)
+
+with p1:
+
+    st.metric(
+        "ESTIMATED BUY",
+        f"{buy_volume:,}"
+    )
+
+with p2:
+
+    st.metric(
+        "ESTIMATED SELL",
+        f"{sell_volume:,}"
+    )
+
+with p3:
+
+    st.metric(
+        "BUY PRESSURE",
+        f"{buy_percent:.1f}%"
+    )
+
+st.progress(
+    min(max(buy_percent / 100, 0.0), 1.0)
+)
+
+
+# =========================================================
+# NORMAL DOM
+# =========================================================
+
+st.subheader("NORMAL MARKET DEPTH")
+
+normal_rows = []
+
+levels = max(
+    len(bids),
+    len(asks),
+    5
+)
+
+for i in range(levels):
+
+    bid = (
+        bids[i]
+        if i < len(bids)
+        else {}
+    )
+
+    ask = (
+        asks[i]
+        if i < len(asks)
+        else {}
+    )
+
+    normal_rows.append({
+
+        "BID QTY": bid.get("qty", ""),
+
+        "BID PRICE": bid.get("price", ""),
+
+        "ASK PRICE": ask.get("price", ""),
+
+        "ASK QTY": ask.get("qty", "")
+
+    })
+
+
+normal_df = pd.DataFrame(normal_rows)
+
+st.dataframe(
+    normal_df,
+    use_container_width=True,
+    hide_index=True,
+    height=210
+)
 
 
 # =========================================================
 # ADVANCED DOM
 # =========================================================
 
-def create_advanced_dom():
+st.subheader("ADVANCED LIQUIDITY DOM")
 
-    with market.lock:
+advanced_rows = []
 
-        bids = list(market.bids)
+for i in range(levels):
 
-        asks = list(market.asks)
-
-        bid_history = dict(
-            market.depth_history["bids"]
-        )
-
-        ask_history = dict(
-            market.depth_history["asks"]
-        )
-
-    rows = []
-
-    count = max(
-        len(bids),
-        len(asks)
+    bid = (
+        bids[i]
+        if i < len(bids)
+        else {}
     )
 
-    for i in range(count):
-
-        bid = bids[i] if i < len(bids) else {}
-
-        ask = asks[i] if i < len(asks) else {}
-
-        bp = round(
-            bid.get("price", 0), 2
-        ) if bid else 0
-
-        ap = round(
-            ask.get("price", 0), 2
-        ) if ask else 0
-
-        bh = bid_history.get(bp, {})
-
-        ah = ask_history.get(ap, {})
-
-        rows.append({
-
-            "BID PULL": bh.get("pulling", ""),
-
-            "BID REPL.": bh.get("replenishment", ""),
-
-            "BID QTY": bid.get("qty", ""),
-
-            "BID": bp if bp else "",
-
-            "ASK": ap if ap else "",
-
-            "ASK QTY": ask.get("qty", ""),
-
-            "ASK REPL.": ah.get("replenishment", ""),
-
-            "ASK PULL": ah.get("pulling", "")
-
-        })
-
-    return pd.DataFrame(rows)
-
-
-# =========================================================
-# NORMAL DOM COLOURS
-# =========================================================
-
-def style_normal_dom(df):
-
-    def apply_style(column):
-
-        if column.name in ["BID", "BID QTY"]:
-
-            return [
-                "background-color:#063D32;"
-                "color:#00E6A0;font-weight:bold"
-                for _ in column
-            ]
-
-        if column.name in ["ASK", "ASK QTY"]:
-
-            return [
-                "background-color:#481D29;"
-                "color:#FF667A;font-weight:bold"
-                for _ in column
-            ]
-
-        return ["" for _ in column]
-
-    return df.style.apply(
-        apply_style,
-        axis=0
+    ask = (
+        asks[i]
+        if i < len(asks)
+        else {}
     )
 
+    bp = bid.get("price", 0)
+    bq = bid.get("qty", 0)
+
+    ap = ask.get("price", 0)
+    aq = ask.get("qty", 0)
+
+    advanced_rows.append({
+
+        "BID PULL": bid_pull.get(bp, 0),
+
+        "BID ADD": bid_added.get(bp, 0),
+
+        "BID QTY": bq,
+
+        "BID PRICE": bp,
+
+        "ASK PRICE": ap,
+
+        "ASK QTY": aq,
+
+        "ASK ADD": ask_added.get(ap, 0),
+
+        "ASK PULL": ask_pull.get(ap, 0)
+
+    })
+
+
+advanced_df = pd.DataFrame(
+    advanced_rows
+)
+
+st.dataframe(
+    advanced_df,
+    use_container_width=True,
+    hide_index=True,
+    height=230
+)
+
 
 # =========================================================
-# ADVANCED DOM COLOURS
+# LIQUIDITY SUMMARY
 # =========================================================
 
-def style_advanced_dom(df):
+st.subheader("LIQUIDITY MONITOR")
 
-    def apply_style(column):
+best_bid = bids[0] if bids else {}
+best_ask = asks[0] if asks else {}
 
-        name = column.name
+bb_price = best_bid.get("price", 0)
+ba_price = best_ask.get("price", 0)
 
-        if name in ["BID", "BID QTY"]:
+bb_qty = best_bid.get("qty", 0)
+ba_qty = best_ask.get("qty", 0)
 
-            colour = (
-                "background-color:#063D32;"
-                "color:#00E6A0;font-weight:bold"
-            )
+bid_initial = initial_bid.get(
+    bb_price,
+    bb_qty
+)
 
-        elif name in ["ASK", "ASK QTY"]:
+ask_initial = initial_ask.get(
+    ba_price,
+    ba_qty
+)
 
-            colour = (
-                "background-color:#481D29;"
-                "color:#FF667A;font-weight:bold"
-            )
+l1, l2, l3, l4 = st.columns(4)
 
-        elif "REPL" in name:
+with l1:
 
-            colour = (
-                "background-color:#102E50;"
-                "color:#39A9FF;font-weight:bold"
-            )
+    st.metric(
+        "BEST BID QTY",
+        f"{bb_qty:,}"
+    )
 
-        elif "PULL" in name:
+with l2:
 
-            colour = (
-                "background-color:#493218;"
-                "color:#FFB547;font-weight:bold"
-            )
+    st.metric(
+        "BEST ASK QTY",
+        f"{ba_qty:,}"
+    )
 
-        else:
+with l3:
 
-            colour = (
-                "background-color:#111B2A;"
-                "color:#E6EDF3"
-            )
+    st.metric(
+        "BID INITIAL",
+        f"{bid_initial:,}"
+    )
 
-        return [
-            colour
-            for _ in column
-        ]
+with l4:
 
-    return df.style.apply(
-        apply_style,
-        axis=0
+    st.metric(
+        "ASK INITIAL",
+        f"{ask_initial:,}"
+    )
+
+l5, l6, l7, l8 = st.columns(4)
+
+with l5:
+
+    st.metric(
+        "BID ADDED",
+        f"{bid_added.get(bb_price, 0):,}"
+    )
+
+with l6:
+
+    st.metric(
+        "ASK ADDED",
+        f"{ask_added.get(ba_price, 0):,}"
+    )
+
+with l7:
+
+    st.metric(
+        "BID PULL EST.",
+        f"{bid_pull.get(bb_price, 0):,}"
+    )
+
+with l8:
+
+    st.metric(
+        "ASK PULL EST.",
+        f"{ask_pull.get(ba_price, 0):,}"
     )
 
 
@@ -892,133 +1228,304 @@ def style_advanced_dom(df):
 # TAPE
 # =========================================================
 
-def create_tape():
+st.subheader("LIVE TIME & SALES TAPE")
 
-    with market.lock:
+tape_rows = []
 
-        rows = list(market.tape)
+for item in tape:
 
-    return pd.DataFrame(rows)
+    tape_rows.append({
 
+        "TIME": item["time"],
 
-def style_tape(df):
+        "PRICE": item["price"],
 
-    if df.empty:
-        return df
+        "QTY": item["qty"],
 
-    def apply_side(column):
+        "SIDE": item["side"]
 
-        if column.name != "Side":
-            return ["" for _ in column]
+    })
 
-        styles = []
+if tape_rows:
 
-        for value in column:
+    tape_df = pd.DataFrame(tape_rows)
 
-            if value == "BUY":
+    def color_tape(row):
 
-                styles.append(
-                    "background-color:#063D32;"
-                    "color:#00E6A0;font-weight:bold"
-                )
+        if row["SIDE"] == "BUY":
 
-            elif value == "SELL":
+            return [
+                "color:#00E676;font-weight:bold"
+            ] * len(row)
 
-                styles.append(
-                    "background-color:#481D29;"
-                    "color:#FF667A;font-weight:bold"
-                )
+        if row["SIDE"] == "SELL":
 
-            else:
+            return [
+                "color:#FF5252;font-weight:bold"
+            ] * len(row)
 
-                styles.append(
-                    "background-color:#303744;"
-                    "color:#D5DCE5"
-                )
+        return [
+            "color:#FFD43B"
+        ] * len(row)
 
-        return styles
-
-    return df.style.apply(
-        apply_side,
-        axis=0
+    st.dataframe(
+        tape_df,
+        use_container_width=True,
+        hide_index=True,
+        height=260
     )
+
+else:
+
+    st.info("Waiting for live trades...")
 
 
 # =========================================================
 # 3-MINUTE MOUNTAIN CHART
 # =========================================================
 
-def mountain_chart():
+st.subheader("3-MINUTE PRICE CHART")
 
-    with market.lock:
+if ticks:
 
-        tick_data = list(market.ticks)
+    chart_df = pd.DataFrame(ticks)
+
+    chart_df["time"] = pd.to_datetime(
+        chart_df["time"]
+    )
+
+    chart_df = chart_df.set_index(
+        "time"
+    )
+
+    chart_3m = (
+        chart_df
+        .resample("3min")
+        .agg({
+            "price": "last",
+            "qty": "sum"
+        })
+        .dropna(subset=["price"])
+        .reset_index()
+    )
 
     fig = go.Figure()
 
-    if not tick_data:
-        return fig
-
-    df = pd.DataFrame(tick_data)
-
-    df["time"] = pd.to_datetime(
-        df["time"],
-        unit="s"
-    )
-
-    df = df.set_index("time")
-
-    prices = (
-        df["price"]
-        .resample("3min")
-        .last()
-        .dropna()
-    )
-
-    if prices.empty:
-        return fig
-
     fig.add_trace(
         go.Scatter(
-
-            x=prices.index,
-
-            y=prices.values,
-
+            x=chart_3m["time"],
+            y=chart_3m["price"],
             mode="lines",
-
+            name="NIFTY FUTURES",
             line=dict(
-                color="#00D68F",
+                color="#00C8FF",
                 width=2
             ),
-
             fill="tozeroy",
-
-            fillcolor="rgba(0,214,143,0.18)",
-
-            name="NIFTY FUTURES"
+            fillcolor="rgba(0,200,255,0.12)"
         )
     )
 
     fig.update_layout(
-
-        title="3-MINUTE NIFTY FUTURES MOUNTAIN CHART",
-
-        height=310,
-
+        height=300,
         template="plotly_dark",
-
         paper_bgcolor="#080B12",
-
         plot_bgcolor="#080B12",
-
-        font=dict(color="#D5DCE5"),
-
         margin=dict(
             l=10,
             r=10,
-            t=45,
+            t=10,
             b=10
         ),
+        showlegend=False,
+        xaxis=dict(
+            title="TIME",
+            showgrid=False
+        ),
+        yaxis=dict(
+            title="PRICE",
+            side="right",
+            gridcolor="#243247"
+        )
+    )
 
-        sho
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={"displayModeBar": False}
+    )
+
+else:
+
+    st.info("Waiting for chart data...")
+
+
+# =========================================================
+# VOLUME PROFILE
+# =========================================================
+
+st.subheader("VOLUME PROFILE")
+
+if profile:
+
+    profile_df = pd.DataFrame([
+
+        {
+            "PRICE": price,
+            "VOLUME": volume
+        }
+
+        for price, volume in profile.items()
+
+    ])
+
+    profile_df = profile_df.sort_values(
+        "PRICE"
+    )
+
+    vp_fig = go.Figure()
+
+    vp_fig.add_trace(
+        go.Bar(
+            x=profile_df["VOLUME"],
+            y=profile_df["PRICE"],
+            orientation="h",
+            marker_color="#249BFF",
+            name="VOLUME"
+        )
+    )
+
+    vp_fig.update_layout(
+        height=350,
+        template="plotly_dark",
+        paper_bgcolor="#080B12",
+        plot_bgcolor="#080B12",
+        margin=dict(
+            l=10,
+            r=10,
+            t=10,
+            b=10
+        ),
+        xaxis_title="TRADED VOLUME",
+        yaxis_title="PRICE",
+        yaxis=dict(
+            side="right",
+            gridcolor="#243247"
+        ),
+        showlegend=False
+    )
+
+    st.plotly_chart(
+        vp_fig,
+        use_container_width=True,
+        config={"displayModeBar": False}
+    )
+
+else:
+
+    st.info(
+        "Volume profile will build from trades observed after connection."
+    )
+
+
+# =========================================================
+# LIQUIDITY HEATMAP
+# =========================================================
+
+st.subheader("LIQUIDITY HEATMAP")
+
+heat_rows = []
+
+for item in bids:
+
+    price = item["price"]
+
+    heat_rows.append({
+
+        "PRICE": price,
+
+        "SIDE": "BID",
+
+        "RESTING QTY": item["qty"],
+
+        "ADDED": bid_added.get(price, 0),
+
+        "PULL EST.": bid_pull.get(price, 0)
+
+    })
+
+
+for item in asks:
+
+    price = item["price"]
+
+    heat_rows.append({
+
+        "PRICE": price,
+
+        "SIDE": "ASK",
+
+        "RESTING QTY": item["qty"],
+
+        "ADDED": ask_added.get(price, 0),
+
+        "PULL EST.": ask_pull.get(price, 0)
+
+    })
+
+
+if heat_rows:
+
+    heat_df = pd.DataFrame(heat_rows)
+
+    heat_df = heat_df.sort_values(
+        "PRICE",
+        ascending=False
+    )
+
+    def heat_style(row):
+
+        if row["SIDE"] == "BID":
+
+            return [
+                "background-color:#103B2C;color:#00E676"
+            ] * len(row)
+
+        return [
+            "background-color:#451B25;color:#FF5252"
+        ] * len(row)
+
+    st.dataframe(
+        heat_df.style.apply(
+            heat_style,
+            axis=1
+        ),
+        use_container_width=True,
+        hide_index=True,
+        height=300
+    )
+
+else:
+
+    st.info("Waiting for liquidity levels...")
+
+
+# =========================================================
+# DATA LIMITATIONS
+# =========================================================
+
+st.divider()
+
+st.caption(
+    "DATA NOTES: Upstox depth is displayed as received. "
+    "The feed may provide fewer than 30 depth levels. "
+    "Buy/Sell aggressor classification uses LTP movement and is an estimate. "
+    "Pulling and replenishment are snapshot-based estimates, not confirmed "
+    "exchange order events. Volume Profile is built from locally observed "
+    "trades after connection, not complete historical exchange volume-at-price."
+)
+
+st.caption(
+    "This dashboard is a decision-support tool. "
+    "It does not guarantee breakout, absorption or market direction."
+)

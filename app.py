@@ -1,22 +1,23 @@
 
 import streamlit as st
-import requests
 import pandas as pd
 import plotly.graph_objects as go
-import upstox_client
+import requests
 import gzip
 import json
-import threading
 import time
-from datetime import datetime, timezone
+import upstox_client
 
-# =====================================================
-# 1. PAGE CONFIG
-# =====================================================
+from datetime import datetime
+from streamlit_autorefresh import st_autorefresh
+
+# =========================================================
+# NIFTY FUTURES LIQUIDITY DASHBOARD
+# UPSTOX API
+# =========================================================
 
 st.set_page_config(
-    page_title="NIFTY Futures Liquidity Dashboard",
-    page_icon="📊",
+    page_title="NIFTY Futures Liquidity",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
@@ -24,786 +25,915 @@ st.set_page_config(
 st.markdown("""
 <style>
 .stApp {
-    background: #080B12;
-    color: #E5E7EB;
+    background:#080d16;
+    color:#ffffff;
+}
+[data-testid="stHeader"] {
+    background:#080d16;
 }
 .block-container {
-    max-width: 100%;
-    padding: 0.35rem 0.35rem 1rem 0.35rem;
+    padding-top:0.8rem;
+    padding-bottom:0.5rem;
 }
-h1, h2, h3 {
-    color: #FACC15 !important;
-}
-h1 {font-size: 18px !important;}
-h2, h3 {font-size: 14px !important;}
-
 [data-testid="stMetric"] {
-    background: #111827;
-    border: 1px solid #263449;
-    border-radius: 7px;
-    padding: 6px 4px;
+    background:#111a29;
+    border:1px solid #26364d;
+    padding:8px;
+    border-radius:7px;
 }
-[data-testid="stMetricValue"] {
-    color: #FACC15 !important;
-    font-size: 15px !important;
+h1,h2,h3 {
+    color:#ffffff;
 }
-[data-testid="stMetricLabel"] {
-    color: #94A3B8 !important;
-    font-size: 10px !important;
-}
-[data-testid="stHorizontalBlock"] {
-    gap: 4px;
-}
-[data-testid="stDataFrame"] {
-    border: 1px solid #263449;
-    border-radius: 6px;
-}
-.stTabs [data-baseweb="tab"] {
-    background: #111827;
-    border-radius: 5px;
-    padding: 6px 8px;
-}
-.stTabs [aria-selected="true"] {
-    color: #FACC15 !important;
-}
-@media (max-width: 768px) {
-    .block-container {
-        padding: 0.2rem 0.2rem 0.8rem 0.2rem;
-    }
-    h1 {font-size: 15px !important;}
-    h2, h3 {font-size: 12px !important;}
-    [data-testid="stMetric"] {padding: 4px 2px;}
-    [data-testid="stMetricValue"] {font-size: 12px !important;}
-    [data-testid="stMetricLabel"] {font-size: 9px !important;}
+div[data-testid="stDataFrame"] {
+    border:1px solid #26364d;
 }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("NIFTY FUTURES | LIQUIDITY TERMINAL")
-st.caption("LIVE DOM • TRADE TAPE • LIQUIDITY • VOLUME PROFILE")
+# =========================================================
+# SETTINGS
+# =========================================================
 
-# =====================================================
-# 2. UPSTOX TOKEN
-# =====================================================
+MASTER_URL = (
+    "https://assets.upstox.com/market-quote/"
+    "instruments/exchange/NSE.json.gz"
+)
 
-try:
-    TOKEN = st.secrets["UPSTOX_ACCESS_TOKEN"]
-except Exception:
-    st.error("UPSTOX_ACCESS_TOKEN is missing in Streamlit Secrets.")
-    st.stop()
+REFRESH_MS = 1000
+MAX_TICKS = 10000
+PROFILE_BUCKET = 5
 
-# =====================================================
-# 3. FIND NEAREST NIFTY FUTURES
-# =====================================================
+# =========================================================
+# MARKET STATE
+# =========================================================
 
-@st.cache_data(ttl=1800)
-def find_nifty_future():
+class MarketData:
 
-    url = (
-        "https://assets.upstox.com/market-quote/"
-        "instruments/exchange/NSE.json.gz"
+    def __init__(self):
+
+        self.ltp = 0
+        self.ltq = 0
+
+        self.bids = []
+        self.asks = []
+
+        self.ticks = []
+
+        self.executed_buy = 0
+        self.executed_sell = 0
+
+        self.connected = False
+        self.status = "Disconnected"
+        self.error = None
+
+        self.streamer = None
+        self.instrument_key = None
+
+        self.depth_history = {
+            "bids": {},
+            "asks": {}
+        }
+
+        self.lock = __import__("threading").RLock()
+
+
+@st.cache_resource
+def get_market():
+    return MarketData()
+
+
+market = get_market()
+
+# =========================================================
+# INSTRUMENT MASTER
+# =========================================================
+
+@st.cache_data(ttl=3600)
+def get_nifty_future():
+
+    response = requests.get(
+        MASTER_URL,
+        timeout=30
     )
 
-    response = requests.get(url, timeout=60)
     response.raise_for_status()
 
-    try:
-        raw = gzip.decompress(response.content)
-    except gzip.BadGzipFile:
-        raw = response.content
+    data = gzip.decompress(response.content)
 
-    instruments = json.loads(raw.decode("utf-8"))
-
-    now_ms = int(
-        datetime.now(timezone.utc).timestamp() * 1000
+    df = pd.DataFrame(
+        json.loads(data.decode("utf-8"))
     )
 
-    futures = []
+    futures = df[
+        (df["segment"] == "NSE_FO") &
+        (df["instrument_type"] == "FUT") &
+        (df["underlying_symbol"] == "NIFTY")
+    ].copy()
 
-    for item in instruments:
+    futures["expiry_date"] = pd.to_datetime(
+        futures["expiry"],
+        errors="coerce"
+    )
 
-        if (
-            item.get("segment") == "NSE_FO"
-            and item.get("instrument_type") == "FUT"
-            and item.get("underlying_symbol") == "NIFTY"
-        ):
+    today = pd.Timestamp.now().normalize()
 
-            try:
-                expiry = int(item.get("expiry", 0))
-            except (ValueError, TypeError):
+    futures = futures[
+        futures["expiry_date"] >= today
+    ].sort_values("expiry_date")
+
+    if futures.empty:
+        raise ValueError("NIFTY Futures not found")
+
+    first = futures.iloc[0]
+
+    return (
+        first["instrument_key"],
+        first["trading_symbol"]
+    )
+
+
+# =========================================================
+# UPSTOX DATA PARSING
+# =========================================================
+
+def to_dict(value):
+
+    if isinstance(value, dict):
+        return value
+
+    if hasattr(value, "to_dict"):
+        try:
+            return value.to_dict()
+        except Exception:
+            pass
+
+    if hasattr(value, "__dict__"):
+        return vars(value)
+
+    return {}
+
+
+def extract_ltp(feed):
+
+    full = feed.get("fullFeed", {})
+    market_feed = full.get("marketFF", {})
+    ltpc = market_feed.get("ltpc", {})
+
+    return (
+        float(ltpc.get("ltp", 0) or 0),
+        int(ltpc.get("ltq", 0) or 0)
+    )
+
+
+def extract_depth(feed):
+
+    full = feed.get("fullFeed", {})
+    market_feed = full.get("marketFF", {})
+
+    level = market_feed.get(
+        "marketLevel", {}
+    )
+
+    quotes = level.get(
+        "bidAskQuote", []
+    )
+
+    bids = []
+    asks = []
+
+    for quote in quotes:
+
+        quote = to_dict(quote)
+
+        bp = float(quote.get("bidP", 0) or 0)
+        bq = int(quote.get("bidQ", 0) or 0)
+
+        ap = float(quote.get("askP", 0) or 0)
+        aq = int(quote.get("askQ", 0) or 0)
+
+        if bp > 0:
+            bids.append({
+                "price": bp,
+                "qty": bq
+            })
+
+        if ap > 0:
+            asks.append({
+                "price": ap,
+                "qty": aq
+            })
+
+    bids.sort(
+        key=lambda x: x["price"],
+        reverse=True
+    )
+
+    asks.sort(
+        key=lambda x: x["price"]
+    )
+
+    return bids, asks
+
+
+# =========================================================
+# REPLENISHMENT AND PULLING
+# =========================================================
+
+def update_liquidity(bids, asks, ltp, ltq, previous_ltp):
+
+    now = time.time()
+
+    trade_side = "Neutral"
+
+    if previous_ltp:
+
+        if ltp > previous_ltp:
+            trade_side = "Buy"
+
+        elif ltp < previous_ltp:
+            trade_side = "Sell"
+
+    for side, rows in [
+        ("bids", bids),
+        ("asks", asks)
+    ]:
+
+        old_data = market.depth_history[side]
+        new_data = {}
+
+        for row in rows:
+
+            price = round(row["price"], 2)
+            qty = row["qty"]
+
+            previous = old_data.get(price)
+
+            if previous is None:
+
+                new_data[price] = {
+                    "initial": qty,
+                    "remaining": qty,
+                    "added": 0,
+                    "executed": 0,
+                    "replenishment": 0,
+                    "pulling": 0,
+                    "qty": qty
+                }
+
                 continue
 
-            if expiry > now_ms:
-                futures.append(item)
+            old_qty = previous["qty"]
 
-    if not futures:
-        raise ValueError("No active NIFTY Futures contract found.")
+            added = max(0, qty - old_qty)
 
-    futures.sort(key=lambda x: int(x["expiry"]))
+            executed = 0
 
-    return futures[0]
+            if abs(price - ltp) < 0.011:
 
+                if side == "asks" and trade_side == "Buy":
+                    executed = min(old_qty, ltq)
 
-try:
-    contract = find_nifty_future()
-    INSTRUMENT_KEY = contract["instrument_key"]
-    SYMBOL = contract.get("trading_symbol", INSTRUMENT_KEY)
+                elif side == "bids" and trade_side == "Sell":
+                    executed = min(old_qty, ltq)
 
-except Exception as exc:
-    st.error(f"Instrument error: {exc}")
-    st.stop()
+            decrease = max(0, old_qty - qty)
 
-st.info(f"CONTRACT: {SYMBOL}")
+            pulling = max(
+                0,
+                decrease - executed
+            )
 
-# =====================================================
-# 4. SHARED LIVE DATA STORE
-# =====================================================
+            replenishment = added
 
-@st.cache_resource
-def create_live_store():
+            new_data[price] = {
+                "initial": previous["initial"],
+                "remaining": qty,
+                "added": previous["added"] + added,
+                "executed": previous["executed"] + executed,
+                "replenishment": replenishment,
+                "pulling": pulling,
+                "qty": qty
+            }
 
-    return {
-        "lock": threading.Lock(),
-        "feed": {},
-        "snapshots": [],
-        "trades": [],
-        "previous_ltp": None,
-        "last_trade_id": None,
-        "status": "Connecting",
-        "error": ""
-    }
+        market.depth_history[side] = new_data
 
 
-store = create_live_store()
+# =========================================================
+# WEBSOCKET CALLBACKS
+# =========================================================
 
-# =====================================================
-# 5. UPSTOX WEBSOCKET
-# =====================================================
+def on_open():
+    market.connected = True
+    market.status = "CONNECTED"
+    market.error = None
 
-@st.cache_resource
-def start_streamer(instrument_key, token):
 
-    config = upstox_client.Configuration()
-    config.access_token = token
+def on_error(error):
+    market.connected = False
+    market.status = "ERROR"
+    market.error = str(error)
 
-    client = upstox_client.ApiClient(config)
+
+def on_close(*args):
+    market.connected = False
+    market.status = "DISCONNECTED"
+
+
+def on_message(message):
+
+    payload = to_dict(message)
+
+    if not payload and isinstance(message, str):
+        try:
+            payload = json.loads(message)
+        except Exception:
+            return
+
+    feeds = payload.get("feeds", {})
+
+    for key, raw in feeds.items():
+
+        feed = to_dict(raw)
+
+        ltp, ltq = extract_ltp(feed)
+
+        bids, asks = extract_depth(feed)
+
+        with market.lock:
+
+            previous_ltp = market.ltp
+
+            if ltp > 0:
+
+                if previous_ltp:
+
+                    if ltp > previous_ltp:
+                        market.executed_buy += ltq
+
+                    elif ltp < previous_ltp:
+                        market.executed_sell += ltq
+
+                market.ltp = ltp
+                market.ltq = ltq
+
+                market.ticks.append({
+                    "time": time.time(),
+                    "price": ltp,
+                    "qty": ltq
+                })
+
+                market.ticks = market.ticks[-MAX_TICKS:]
+
+            if bids or asks:
+
+                market.bids = bids
+                market.asks = asks
+
+                update_liquidity(
+                    bids,
+                    asks,
+                    ltp,
+                    ltq,
+                    previous_ltp
+                )
+
+
+# =========================================================
+# CONNECT UPSTOX
+# =========================================================
+
+def connect_feed(token, instrument_key):
+
+    if (
+        market.streamer is not None
+        and market.instrument_key == instrument_key
+    ):
+        return
+
+    if market.streamer is not None:
+
+        try:
+            market.streamer.disconnect()
+        except Exception:
+            pass
+
+    configuration = upstox_client.Configuration()
+    configuration.access_token = token
+
+    api_client = upstox_client.ApiClient(
+        configuration
+    )
 
     streamer = upstox_client.MarketDataStreamerV3(
-        client,
+        api_client,
         [instrument_key],
         "full"
     )
-
-    def on_open(*args):
-        with store["lock"]:
-            store["status"] = "Connected"
-            store["error"] = ""
-
-    def on_message(message):
-
-        try:
-
-            feeds = message.get("feeds", {})
-            feed = feeds.get(instrument_key, {})
-
-            full_feed = feed.get("fullFeed", {})
-            market = full_feed.get("marketFF", {})
-
-            if not market:
-                return
-
-            # LTP
-
-            ltpc = market.get("ltpc", {})
-
-            ltp = float(ltpc.get("ltp", 0) or 0)
-            ltq = int(ltpc.get("ltq", 0) or 0)
-            ltt = str(ltpc.get("ltt", ""))
-
-            # DEPTH
-
-            quotes = (
-                market.get("marketLevel", {})
-                .get("bidAskQuote", [])
-            )
-
-            bids = []
-            asks = []
-
-            for quote in quotes:
-
-                bid_price = float(
-                    quote.get("bidP", 0) or 0
-                )
-
-                ask_price = float(
-                    quote.get("askP", 0) or 0
-                )
-
-                bid_qty = int(
-                    quote.get("bidQ", 0) or 0
-                )
-
-                ask_qty = int(
-                    quote.get("askQ", 0) or 0
-                )
-
-                if bid_price > 0:
-                    bids.append({
-                        "price": bid_price,
-                        "qty": bid_qty
-                    })
-
-                if ask_price > 0:
-                    asks.append({
-                        "price": ask_price,
-                        "qty": ask_qty
-                    })
-
-            bids = bids[:5]
-            asks = asks[:5]
-
-            with store["lock"]:
-
-                store["feed"] = {
-                    "ltp": ltp,
-                    "ltq": ltq,
-                    "ltt": ltt,
-                    "bids": bids,
-                    "asks": asks,
-                    "volume": market.get("vtt", 0)
-                }
-
-                # ESTIMATED TRADE DIRECTION
-
-                previous = store["previous_ltp"]
-                trade_id = (ltt, ltp, ltq)
-
-                if (
-                    ltq > 0
-                    and trade_id != store["last_trade_id"]
-                ):
-
-                    side = "Neutral"
-
-                    if previous is not None:
-
-                        if ltp > previous:
-                            side = "Buy estimate"
-
-                        elif ltp < previous:
-                            side = "Sell estimate"
-
-                    store["trades"].append({
-                        "time": datetime.now().strftime("%H:%M:%S"),
-                        "price": ltp,
-                        "qty": ltq,
-                        "side": side
-                    })
-
-                    store["trades"] = store["trades"][-500:]
-                    store["last_trade_id"] = trade_id
-
-                if ltp > 0:
-                    store["previous_ltp"] = ltp
-
-                # DEPTH SNAPSHOT
-
-                store["snapshots"].append({
-                    "time": time.time(),
-                    "bids": bids,
-                    "asks": asks
-                })
-
-                store["snapshots"] = store["snapshots"][-300:]
-
-        except Exception as exc:
-
-            with store["lock"]:
-                store["error"] = str(exc)
-
-    def on_error(error):
-        with store["lock"]:
-            store["status"] = "Error"
-            store["error"] = str(error)
-
-    def on_close(*args):
-        with store["lock"]:
-            store["status"] = "Disconnected"
 
     streamer.on("open", on_open)
     streamer.on("message", on_message)
     streamer.on("error", on_error)
     streamer.on("close", on_close)
 
-    streamer.auto_reconnect(True, 5, 10)
+    market.streamer = streamer
+    market.instrument_key = instrument_key
 
-    thread = threading.Thread(
-        target=streamer.connect,
-        daemon=True
+    streamer.connect()
+
+
+# =========================================================
+# DOM TABLE
+# =========================================================
+
+def create_dom():
+
+    bids = market.bids
+    asks = market.asks
+
+    rows = []
+
+    count = max(len(bids), len(asks))
+
+    for i in range(count):
+
+        bid = bids[i] if i < len(bids) else {}
+        ask = asks[i] if i < len(asks) else {}
+
+        bp = round(bid.get("price", 0), 2)
+        ap = round(ask.get("price", 0), 2)
+
+        bh = market.depth_history["bids"].get(bp, {})
+        ah = market.depth_history["asks"].get(ap, {})
+
+        rows.append({
+
+            "Bid Qty": bid.get("qty", ""),
+            "Bid Repl.": bh.get("replenishment", ""),
+            "Bid Pull": bh.get("pulling", ""),
+
+            "PRICE": ap if ap else bp,
+
+            "Ask Qty": ask.get("qty", ""),
+            "Ask Repl.": ah.get("replenishment", ""),
+            "Ask Pull": ah.get("pulling", "")
+        })
+
+    return pd.DataFrame(rows)
+
+
+# =========================================================
+# MOUNTAIN CHART
+# =========================================================
+
+def mountain_chart():
+
+    if not market.ticks:
+        return go.Figure()
+
+    df = pd.DataFrame(market.ticks)
+
+    df["time"] = pd.to_datetime(
+        df["time"],
+        unit="s"
     )
 
-    thread.start()
+    df = df.set_index("time")
 
-    return streamer
+    prices = df["price"].resample("3min").last().dropna()
 
+    if prices.empty:
+        prices = df["price"]
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=prices.index,
+            y=prices.values,
+            mode="lines",
+            line=dict(
+                color="#00d68f",
+                width=2
+            ),
+            fill="tozeroy",
+            fillcolor="rgba(0,214,143,0.18)",
+            name="NIFTY FUTURES"
+        )
+    )
+
+    fig.update_layout(
+
+        title="3 MINUTE MOUNTAIN CHART",
+
+        height=300,
+
+        template="plotly_dark",
+
+        paper_bgcolor="#080d16",
+        plot_bgcolor="#080d16",
+
+        margin=dict(
+            l=10,
+            r=10,
+            t=40,
+            b=10
+        ),
+
+        showlegend=False
+    )
+
+    return fig
+
+
+# =========================================================
+# VOLUME PROFILE
+# =========================================================
+
+def volume_profile():
+
+    if not market.ticks:
+        return go.Figure()
+
+    df = pd.DataFrame(market.ticks)
+
+    df = df[df["qty"] > 0]
+
+    if df.empty:
+        return go.Figure()
+
+    df["price_level"] = (
+        df["price"] / PROFILE_BUCKET
+    ).round() * PROFILE_BUCKET
+
+    profile = (
+        df.groupby("price_level")["qty"]
+        .sum()
+        .sort_index()
+    )
+
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Bar(
+            x=profile.values,
+            y=profile.index,
+            orientation="h",
+            marker_color="#f5b942"
+        )
+    )
+
+    fig.update_layout(
+
+        title="OBSERVED VOLUME PROFILE",
+
+        height=300,
+
+        template="plotly_dark",
+
+        paper_bgcolor="#080d16",
+        plot_bgcolor="#080d16",
+
+        margin=dict(
+            l=10,
+            r=10,
+            t=40,
+            b=10
+        )
+    )
+
+    return fig
+
+
+# =========================================================
+# LIQUIDITY HEATMAP DATA
+# =========================================================
+
+def liquidity_table():
+
+    rows = []
+
+    for side in ["asks", "bids"]:
+
+        for price, data in market.depth_history[side].items():
+
+            rows.append({
+
+                "Side": side.upper(),
+
+                "Price": price,
+
+                "Initial": data["initial"],
+
+                "Remaining": data["remaining"],
+
+                "Added": data["added"],
+
+                "Executed": data["executed"],
+
+                "Replenishment": data["replenishment"],
+
+                "Pulling": data["pulling"]
+
+            })
+
+    return pd.DataFrame(rows)
+
+
+# =========================================================
+# USER INTERFACE
+# =========================================================
+
+st.title("NIFTY FUTURES LIQUIDITY MONITOR")
+
+st.caption(
+    "UPSTOX LIVE DATA | DOM | TAPE | LIQUIDITY"
+)
+
+with st.sidebar:
+
+    st.subheader("UPSTOX CONNECTION")
+
+    token = st.text_input(
+        "Access Token",
+        type="password",
+        value=st.secrets.get(
+            "UPSTOX_ACCESS_TOKEN",
+            ""
+        )
+    )
+
+    connect = st.button(
+        "CONNECT FEED",
+        use_container_width=True
+    )
 
 try:
-    streamer = start_streamer(INSTRUMENT_KEY, TOKEN)
-except Exception as exc:
-    st.error(f"WebSocket error: {exc}")
+
+    instrument_key, trading_symbol = get_nifty_future()
+
+    st.caption(
+        f"CURRENT INSTRUMENT: {trading_symbol}"
+    )
+
+except Exception as e:
+
+    st.error(str(e))
     st.stop()
 
-# =====================================================
-# 6. READ LIVE DATA
-# =====================================================
 
-with store["lock"]:
+if connect:
 
-    data = dict(store["feed"])
-    snapshots = list(store["snapshots"])
-    trades = list(store["trades"])
-    status = store["status"]
-    error = store["error"]
+    if token:
 
-if status == "Connected":
-    st.success("● WEBSOCKET CONNECTED")
+        try:
+
+            connect_feed(
+                token,
+                instrument_key
+            )
+
+            st.success("Connection requested")
+
+        except Exception as e:
+
+            st.error(str(e))
+
+    else:
+
+        st.warning("Enter Upstox access token")
+
+
+if token and market.streamer is None:
+
+    try:
+
+        connect_feed(
+            token,
+            instrument_key
+        )
+
+    except Exception as e:
+
+        st.error(str(e))
+
+
+st_autorefresh(
+    interval=REFRESH_MS,
+    key="refresh"
+)
+
+
+# =========================================================
+# LIVE STATUS
+# =========================================================
+
+if market.connected:
+
+    st.success("● LIVE CONNECTION")
+
 else:
-    st.warning(f"CONNECTION: {status}")
 
-if error:
-    st.error(error)
+    st.warning(
+        f"● {market.status}"
+    )
 
-if not data:
+if market.error:
+    st.error(market.error)
 
-    st.info("Waiting for live market data...")
-    time.sleep(2)
-    st.rerun()
 
-ltp = float(data.get("ltp", 0) or 0)
-ltq = int(data.get("ltq", 0) or 0)
+# =========================================================
+# TOP METRICS
+# =========================================================
 
-bids = data.get("bids", [])
-asks = data.get("asks", [])
+c1, c2, c3, c4 = st.columns(4)
 
-volume = int(data.get("volume") or 0)
+c1.metric(
+    "NIFTY FUTURES",
+    f"{market.ltp:,.2f}" if market.ltp else "—"
+)
 
-# =====================================================
-# 7. MARKET OVERVIEW
-# =====================================================
+c2.metric(
+    "EXECUTED BUY EST.",
+    f"{market.executed_buy:,}"
+)
 
-st.subheader("MARKET OVERVIEW")
+c3.metric(
+    "EXECUTED SELL EST.",
+    f"{market.executed_sell:,}"
+)
 
-c1, c2 = st.columns(2)
+c4.metric(
+    "LAST TRADE QTY",
+    f"{market.ltq:,}"
+)
 
-c1.metric("NIFTY FUTURES LTP", f"{ltp:,.2f}")
-c2.metric("LAST TRADED QTY", f"{ltq:,}")
 
-c3, c4 = st.columns(2)
-
-c3.metric("TOTAL VOLUME", f"{volume:,}")
-c4.metric("DEPTH LEVELS", f"{len(bids)} BID × {len(asks)} ASK")
+# =========================================================
+# DOM
+# =========================================================
 
 st.divider()
 
-# =====================================================
-# 8. DOM
-# =====================================================
+st.subheader(
+    "01 | LIVE DOM"
+)
 
-st.subheader("LIVE DOM | MARKET DEPTH")
+dom = create_dom()
 
-dom_rows = []
+if not dom.empty:
 
-for quote in sorted(
-    asks,
-    key=lambda x: x["price"],
-    reverse=True
-):
+    st.dataframe(
 
-    dom_rows.append({
-        "ASK": quote["qty"],
-        "PRICE": f'{quote["price"]:,.2f}',
-        "BID": ""
-    })
+        dom,
 
-dom_rows.append({
-    "ASK": "—",
-    "PRICE": f"▶ {ltp:,.2f} LTP",
-    "BID": "—"
-})
+        use_container_width=True,
 
-for quote in sorted(
-    bids,
-    key=lambda x: x["price"],
-    reverse=True
-):
+        hide_index=True,
 
-    dom_rows.append({
-        "ASK": "",
-        "PRICE": f'{quote["price"]:,.2f}',
-        "BID": quote["qty"]
-    })
+        height=280
 
-dom = pd.DataFrame(dom_rows)
+    )
+
+else:
+
+    st.info("Waiting for live market depth")
 
 
-def style_dom_row(row):
+st.caption(
+    "Replenishment and Pulling are snapshot-based estimates, "
+    "not confirmed order-level events."
+)
 
-    price_text = str(row["PRICE"])
 
-    if "LTP" in price_text:
+# =========================================================
+# MOUNTAIN CHART
+# =========================================================
 
-        style = (
-            "background-color: #FACC15;"
-            "color: #080B12;"
-            "font-weight: 900;"
-        )
+st.divider()
 
-    elif str(row["BID"]) not in ("", "—"):
+st.subheader(
+    "02 | THREE MINUTE MOUNTAIN CHART"
+)
 
-        style = (
-            "background-color: #102B50;"
-            "color: #60A5FA;"
-            "font-weight: 700;"
+st.plotly_chart(
+
+    mountain_chart(),
+
+    use_container_width=True,
+
+    config={
+        "displayModeBar": False,
+        "scrollZoom": False
+    }
+
+)
+
+
+# =========================================================
+# VOLUME PROFILE
+# =========================================================
+
+st.divider()
+
+left, right = st.columns(2)
+
+with left:
+
+    st.subheader(
+        "03 | VOLUME PROFILE"
+    )
+
+    st.plotly_chart(
+
+        volume_profile(),
+
+        use_container_width=True,
+
+        config={
+            "displayModeBar": False
+        }
+
+    )
+
+
+# =========================================================
+# LIQUIDITY HEATMAP / TABLE
+# =========================================================
+
+with right:
+
+    st.subheader(
+        "04 | LIQUIDITY MONITOR"
+    )
+
+    liquidity = liquidity_table()
+
+    if not liquidity.empty:
+
+        st.dataframe(
+
+            liquidity,
+
+            use_container_width=True,
+
+            hide_index=True,
+
+            height=300
+
         )
 
     else:
 
-        style = (
-            "background-color: #451820;"
-            "color: #F87171;"
-            "font-weight: 700;"
+        st.info(
+            "Waiting for liquidity updates"
         )
 
-    return [style] * len(row)
 
+# =========================================================
+# VISIBLE LIQUIDITY SUMMARY
+# =========================================================
 
-st.dataframe(
-    dom.style
-    .apply(style_dom_row, axis=1)
-    .set_properties(**{
-        "font-size": "10px",
-        "padding": "0px 2px",
-        "white-space": "nowrap",
-        "text-align": "center"
-    }),
-    use_container_width=True,
-    hide_index=True,
-    height=280,
-    column_config={
-        "ASK": st.column_config.TextColumn("ASK", width="small"),
-        "PRICE": st.column_config.TextColumn("PRICE", width="small"),
-        "BID": st.column_config.TextColumn("BID", width="small")
-    }
+st.divider()
+
+bid_total = sum(
+    row["qty"] for row in market.bids
 )
 
-st.caption("RED = ASK | YELLOW = LTP | BLUE = BID")
+ask_total = sum(
+    row["qty"] for row in market.asks
+)
 
-# =====================================================
-# 9. TRADE TAPE - DIRECTLY BELOW DOM
-# =====================================================
+s1, s2, s3 = st.columns(3)
 
-st.subheader("LIVE TRADE TAPE")
+s1.metric(
+    "VISIBLE BID LIQUIDITY",
+    f"{bid_total:,}"
+)
 
-if trades:
+s2.metric(
+    "VISIBLE ASK LIQUIDITY",
+    f"{ask_total:,}"
+)
 
-    tape_df = pd.DataFrame(trades[::-1])
+s3.metric(
+    "BID / ASK RATIO",
+    f"{bid_total / ask_total:.2f}"
+    if ask_total else "—"
+)
 
-    tape_df = tape_df[
-        ["time", "price", "qty", "side"]
-    ].head(25)
 
-    tape_df.columns = [
-        "TIME",
-        "PRICE",
-        "QTY",
-        "SIDE ESTIMATE"
-    ]
-
-    def style_tape(row):
-
-        side = str(row["SIDE ESTIMATE"])
-
-        if side == "Buy estimate":
-            color = "#22C55E"
-
-        elif side == "Sell estimate":
-            color = "#F87171"
-
-        else:
-            color = "#FACC15"
-
-        return [
-            f"color: {color}; font-weight: 700;"
-            for _ in row
-        ]
-
-    st.dataframe(
-        tape_df.style.apply(style_tape, axis=1),
-        use_container_width=True,
-        hide_index=True,
-        height=300
-    )
-
-else:
-    st.info("Waiting for trade updates...")
+# =========================================================
+# DATA LIMITATIONS
+# =========================================================
 
 st.caption(
-    "Buy/Sell are estimates based on LTP movement, not confirmed aggressor-side data."
+    "DATA NOTE: Upstox Full mode generally provides up to "
+    "5 depth levels, not 30. This dashboard displays received "
+    "levels only. Trade-side classification, replenishment "
+    "and pulling are estimates. Volume Profile uses locally "
+    "received last-traded quantities and is not a complete "
+    "exchange historical volume-at-price feed. Initial and "
+    "remaining quantities are tracked while price levels "
+    "remain visible; disappeared levels are not retained "
+    "as confirmed cancellation events."
 )
-
-st.divider()
-
-# =====================================================
-# 10. LIQUIDITY SUMMARY
-# =====================================================
-
-st.subheader("LIQUIDITY SUMMARY")
-
-total_bid = sum(x["qty"] for x in bids)
-total_ask = sum(x["qty"] for x in asks)
-
-total_depth = total_bid + total_ask
-
-if total_depth > 0:
-
-    bid_pressure = total_bid / total_depth * 100
-    ask_pressure = total_ask / total_depth * 100
-
-else:
-
-    bid_pressure = 0
-    ask_pressure = 0
-
-c1, c2 = st.columns(2)
-
-c1.metric("VISIBLE BID LIQUIDITY", f"{total_bid:,}")
-c2.metric("VISIBLE ASK LIQUIDITY", f"{total_ask:,}")
-
-c3, c4 = st.columns(2)
-
-c3.metric("BID DEPTH", f"{bid_pressure:.1f}%")
-c4.metric("ASK DEPTH", f"{ask_pressure:.1f}%")
-
-st.progress(
-    min(max(bid_pressure / 100, 0), 1),
-    text=f"Visible Bid Depth: {bid_pressure:.1f}%"
-)
-
-# =====================================================
-# 11. EXECUTED VOLUME ESTIMATES
-# =====================================================
-
-buy_estimate = sum(
-    x["qty"] for x in trades
-    if x["side"] == "Buy estimate"
-)
-
-sell_estimate = sum(
-    x["qty"] for x in trades
-    if x["side"] == "Sell estimate"
-)
-
-neutral_volume = sum(
-    x["qty"] for x in trades
-    if x["side"] == "Neutral"
-)
-
-st.subheader("OBSERVED TRADE ACTIVITY")
-
-c1, c2 = st.columns(2)
-
-c1.metric("BUY ESTIMATE QTY", f"{buy_estimate:,}")
-c2.metric("SELL ESTIMATE QTY", f"{sell_estimate:,}")
-
-c3, c4 = st.columns(2)
-
-c3.metric("NEUTRAL QTY", f"{neutral_volume:,}")
-c4.metric("CAPTURED UPDATES", f"{len(trades):,}")
-
-st.caption(
-    "These quantities are calculated from captured trade updates. "
-    "They are not guaranteed exchange-wide buy/sell totals."
-)
-
-# =====================================================
-# 12. LIQUIDITY CHANGE TRACKER
-# =====================================================
-
-st.subheader("LIQUIDITY CHANGE TRACKER")
-
-if len(snapshots) >= 2:
-
-    first = snapshots[0]
-    latest = snapshots[-1]
-
-    initial_ask = sum(
-        x["qty"] for x in first["asks"]
-    )
-
-    remaining_ask = sum(
-        x["qty"] for x in latest["asks"]
-    )
-
-    initial_bid = sum(
-        x["qty"] for x in first["bids"]
-    )
-
-    remaining_bid = sum(
-        x["qty"] for x in latest["bids"]
-    )
-
-    ask_change = remaining_ask - initial_ask
-    bid_change = remaining_bid - initial_bid
-
-    c1, c2 = st.columns(2)
-
-    c1.metric(
-        "ASK DEPTH CHANGE",
-        f"{ask_change:+,}"
-    )
-
-    c2.metric(
-        "BID DEPTH CHANGE",
-        f"{bid_change:+,}"
-    )
-
-    st.caption(
-        "Change is measured against the oldest retained snapshot, "
-        "not confirmed cancellation or replenishment."
-    )
-
-else:
-
-    st.info("Collecting depth snapshots...")
-
-# =====================================================
-# 13. LIQUIDITY HEATMAP
-# =====================================================
-
-st.divider()
-st.subheader("LIQUIDITY HEATMAP")
-
-if snapshots:
-
-    heat_rows = []
-
-    for snap in snapshots[-50:]:
-
-        row = {}
-
-        for item in snap["asks"]:
-            row[f'ASK {item["price"]:.2f}'] = item["qty"]
-
-        for item in snap["bids"]:
-            row[f'BID {item["price"]:.2f}'] = item["qty"]
-
-        heat_rows.append(row)
-
-    heat_df = pd.DataFrame(heat_rows).fillna(0)
-
-    if not heat_df.empty:
-
-        fig_heat = go.Figure(
-            data=go.Heatmap(
-                z=heat_df.values,
-                x=heat_df.columns,
-                y=list(range(len(heat_df))),
-                colorscale="Viridis",
-                colorbar=dict(title="Quantity")
-            )
-        )
-
-        fig_heat.update_layout(
-            template="plotly_dark",
-            height=350,
-            margin=dict(l=5, r=5, t=25, b=5),
-            title="Recent Visible Depth Changes"
-        )
-
-        st.plotly_chart(
-            fig_heat,
-            use_container_width=True
-        )
-
-else:
-
-    st.info("Heatmap data is not available yet.")
-
-# =====================================================
-# 14. VOLUME PROFILE
-# =====================================================
-
-st.divider()
-st.subheader("OBSERVED VOLUME PROFILE")
-
-if trades:
-
-    profile_df = pd.DataFrame(trades)
-
-    profile = (
-        profile_df
-        .groupby("price")["qty"]
-        .sum()
-        .reset_index()
-        .sort_values("price")
-    )
-
-    fig_profile = go.Figure()
-
-    fig_profile.add_trace(
-        go.Bar(
-            x=profile["qty"],
-            y=profile["price"],
-            orientation="h",
-            marker=dict(color="#FACC15"),
-            name="Captured quantity"
-        )
-    )
-
-    fig_profile.update_layout(
-        template="plotly_dark",
-        height=420,
-        title="Volume by Observed Trade Price",
-        xaxis_title="Captured Quantity",
-        yaxis_title="Price",
-        margin=dict(l=5, r=5, t=40, b=5)
-    )
-
-    st.plotly_chart(
-        fig_profile,
-        use_container_width=True
-    )
-
-else:
-
-    st.info("Waiting for trade data to build profile.")
-
-# =====================================================
-# 15. IMPORTANT LIMITATIONS
-# =====================================================
-
-st.divider()
-st.subheader("DATA LIMITATIONS")
-
-st.warning("""
-1. DOM displays only the depth levels received from Upstox.
-2. This code does not create artificial 30-level market depth.
-3. Buy/Sell tape direction is estimated using LTP movement.
-4. Equal-price trades are classified as Neutral.
-5. Exact exchange-wide aggressor-side volume is not confirmed.
-6. A decrease in displayed liquidity does not prove cancellation.
-7. Replenishment cannot be confirmed from simple depth snapshots.
-8. Volume profile uses captured trade updates, not a complete historical exchange feed.
-""")
-
-# =====================================================
-# 16. AUTO REFRESH
-# =====================================================
-
-st.caption(
-    f"Last dashboard refresh: {datetime.now().strftime('%H:%M:%S')}"
-)
-
-time.sleep(2)
-st.rerun()

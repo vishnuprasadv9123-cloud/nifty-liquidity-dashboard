@@ -1,7 +1,7 @@
 
 streamlit
-requests
 pandas
-streamlit-autorefresh
-upstox-python-sdk
 plotly
+requests
+upstox-python-sdk
+streamlit-autorefresh

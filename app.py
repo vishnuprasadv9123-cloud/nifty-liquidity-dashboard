@@ -10,173 +10,91 @@ import threading
 import time
 from datetime import datetime, timezone
 
-# =========================================================
-# 1. PAGE CONFIGURATION
-# =========================================================
+# =====================================================
+# 1. PAGE CONFIG
+# =====================================================
 
 st.set_page_config(
-    page_title="NIFTY Futures Mobile Terminal",
+    page_title="NIFTY Futures Liquidity Dashboard",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-# =========================================================
-# 2. MOBILE-FIRST BLOOMBERG THEME
-# =========================================================
-
 st.markdown("""
 <style>
-
 .stApp {
     background: #080B12;
     color: #E5E7EB;
 }
-
 .block-container {
     max-width: 100%;
-    padding: 0.45rem 0.45rem 1rem 0.45rem;
+    padding: 0.35rem 0.35rem 1rem 0.35rem;
 }
-
-h1 {
+h1, h2, h3 {
     color: #FACC15 !important;
-    font-size: 19px !important;
 }
-
-h2, h3 {
-    color: #FACC15 !important;
-    font-size: 15px !important;
-}
-
-p {
-    font-size: 12px;
-}
+h1 {font-size: 18px !important;}
+h2, h3 {font-size: 14px !important;}
 
 [data-testid="stMetric"] {
     background: #111827;
     border: 1px solid #263449;
     border-radius: 7px;
-    padding: 7px 5px;
+    padding: 6px 4px;
 }
-
 [data-testid="stMetricValue"] {
     color: #FACC15 !important;
-    font-size: 16px !important;
+    font-size: 15px !important;
 }
-
 [data-testid="stMetricLabel"] {
     color: #94A3B8 !important;
     font-size: 10px !important;
 }
-
 [data-testid="stHorizontalBlock"] {
-    gap: 5px;
-}
-
-[data-testid="stDataFrame"] {
-    border: 1px solid #263449;
-    border-radius: 7px;
-}
-
-[data-testid="stTabs"] button {
-    font-size: 12px;
-}
-
-.stTabs [data-baseweb="tab-list"] {
     gap: 4px;
 }
-
+[data-testid="stDataFrame"] {
+    border: 1px solid #263449;
+    border-radius: 6px;
+}
 .stTabs [data-baseweb="tab"] {
     background: #111827;
     border-radius: 5px;
-    padding: 7px 10px;
+    padding: 6px 8px;
 }
-
 .stTabs [aria-selected="true"] {
     color: #FACC15 !important;
 }
-
-section[data-testid="stSidebar"] {
-    background: #0B1220;
-}
-
-hr {
-    border-color: #263449;
-}
-
 @media (max-width: 768px) {
-
     .block-container {
-        padding: 0.3rem 0.25rem 0.8rem 0.25rem;
+        padding: 0.2rem 0.2rem 0.8rem 0.2rem;
     }
-
-    h1 {
-        font-size: 16px !important;
-    }
-
-    h2, h3 {
-        font-size: 13px !important;
-    }
-
-    [data-testid="stMetric"] {
-        padding: 5px 3px;
-    }
-
-    [data-testid="stMetricValue"] {
-        font-size: 13px !important;
-    }
-
-    [data-testid="stMetricLabel"] {
-        font-size: 9px !important;
-    }
-
-    [data-testid="stHorizontalBlock"] {
-        gap: 3px;
-    }
-
-    [data-testid="stDataFrame"] {
-        font-size: 10px;
-    }
-
-    .stTabs [data-baseweb="tab"] {
-        padding: 5px 6px;
-        font-size: 10px;
-    }
+    h1 {font-size: 15px !important;}
+    h2, h3 {font-size: 12px !important;}
+    [data-testid="stMetric"] {padding: 4px 2px;}
+    [data-testid="stMetricValue"] {font-size: 12px !important;}
+    [data-testid="stMetricLabel"] {font-size: 9px !important;}
 }
-
 </style>
 """, unsafe_allow_html=True)
 
+st.title("NIFTY FUTURES | LIQUIDITY TERMINAL")
+st.caption("LIVE DOM • TRADE TAPE • LIQUIDITY • VOLUME PROFILE")
 
-# =========================================================
-# 3. HEADER
-# =========================================================
-
-st.title("NIFTY FUTURES | MOBILE TERMINAL")
-
-st.caption(
-    "LIVE DOM  •  TRADE TAPE  •  LIQUIDITY  •  VOLUME PROFILE"
-)
-
-
-# =========================================================
-# 4. UPSTOX ACCESS TOKEN
-# =========================================================
+# =====================================================
+# 2. UPSTOX TOKEN
+# =====================================================
 
 try:
     TOKEN = st.secrets["UPSTOX_ACCESS_TOKEN"]
-
 except Exception:
-    st.error(
-        "UPSTOX_ACCESS_TOKEN missing. "
-        "Add your token in Streamlit Secrets."
-    )
+    st.error("UPSTOX_ACCESS_TOKEN is missing in Streamlit Secrets.")
     st.stop()
 
-
-# =========================================================
-# 5. FIND NEAREST NIFTY FUTURES CONTRACT
-# =========================================================
+# =====================================================
+# 3. FIND NEAREST NIFTY FUTURES
+# =====================================================
 
 @st.cache_data(ttl=1800)
 def find_nifty_future():
@@ -219,7 +137,7 @@ def find_nifty_future():
                 futures.append(item)
 
     if not futures:
-        raise ValueError("NIFTY Futures contract not found.")
+        raise ValueError("No active NIFTY Futures contract found.")
 
     futures.sort(key=lambda x: int(x["expiry"]))
 
@@ -227,28 +145,19 @@ def find_nifty_future():
 
 
 try:
-
     contract = find_nifty_future()
-
     INSTRUMENT_KEY = contract["instrument_key"]
-
-    SYMBOL = contract.get(
-        "trading_symbol",
-        INSTRUMENT_KEY
-    )
+    SYMBOL = contract.get("trading_symbol", INSTRUMENT_KEY)
 
 except Exception as exc:
-
-    st.error(f"Instrument Error: {exc}")
+    st.error(f"Instrument error: {exc}")
     st.stop()
-
 
 st.info(f"CONTRACT: {SYMBOL}")
 
-
-# =========================================================
-# 6. SHARED LIVE DATA STORE
-# =========================================================
+# =====================================================
+# 4. SHARED LIVE DATA STORE
+# =====================================================
 
 @st.cache_resource
 def create_live_store():
@@ -267,16 +176,14 @@ def create_live_store():
 
 store = create_live_store()
 
-
-# =========================================================
-# 7. UPSTOX MARKET DATA WEBSOCKET
-# =========================================================
+# =====================================================
+# 5. UPSTOX WEBSOCKET
+# =====================================================
 
 @st.cache_resource
 def start_streamer(instrument_key, token):
 
     config = upstox_client.Configuration()
-
     config.access_token = token
 
     client = upstox_client.ApiClient(config)
@@ -288,49 +195,32 @@ def start_streamer(instrument_key, token):
     )
 
     def on_open(*args):
-
         with store["lock"]:
-
             store["status"] = "Connected"
             store["error"] = ""
-
 
     def on_message(message):
 
         try:
 
             feeds = message.get("feeds", {})
-
             feed = feeds.get(instrument_key, {})
 
             full_feed = feed.get("fullFeed", {})
-
             market = full_feed.get("marketFF", {})
 
             if not market:
                 return
 
-            # -----------------------------
             # LTP
-            # -----------------------------
 
             ltpc = market.get("ltpc", {})
 
-            ltp = float(
-                ltpc.get("ltp", 0) or 0
-            )
+            ltp = float(ltpc.get("ltp", 0) or 0)
+            ltq = int(ltpc.get("ltq", 0) or 0)
+            ltt = str(ltpc.get("ltt", ""))
 
-            ltq = int(
-                ltpc.get("ltq", 0) or 0
-            )
-
-            ltt = str(
-                ltpc.get("ltt", "")
-            )
-
-            # -----------------------------
-            # MARKET DEPTH
-            # -----------------------------
+            # DEPTH
 
             quotes = (
                 market.get("marketLevel", {})
@@ -359,47 +249,34 @@ def start_streamer(instrument_key, token):
                 )
 
                 if bid_price > 0:
-
                     bids.append({
                         "price": bid_price,
                         "qty": bid_qty
                     })
 
                 if ask_price > 0:
-
                     asks.append({
                         "price": ask_price,
                         "qty": ask_qty
                     })
 
-            # Only retain levels supplied by the feed.
             bids = bids[:5]
             asks = asks[:5]
-
-            # -----------------------------
-            # UPDATE SHARED DATA
-            # -----------------------------
 
             with store["lock"]:
 
                 store["feed"] = {
-
                     "ltp": ltp,
                     "ltq": ltq,
                     "ltt": ltt,
-
                     "bids": bids,
                     "asks": asks,
-
                     "volume": market.get("vtt", 0)
                 }
 
-                # -------------------------
                 # ESTIMATED TRADE DIRECTION
-                # -------------------------
 
                 previous = store["previous_ltp"]
-
                 trade_id = (ltt, ltp, ltq)
 
                 if (
@@ -418,62 +295,41 @@ def start_streamer(instrument_key, token):
                             side = "Sell estimate"
 
                     store["trades"].append({
-
-                        "time": datetime.now().strftime(
-                            "%H:%M:%S"
-                        ),
-
+                        "time": datetime.now().strftime("%H:%M:%S"),
                         "price": ltp,
                         "qty": ltq,
                         "side": side
                     })
 
-                    store["trades"] = (
-                        store["trades"][-500:]
-                    )
-
+                    store["trades"] = store["trades"][-500:]
                     store["last_trade_id"] = trade_id
 
                 if ltp > 0:
                     store["previous_ltp"] = ltp
 
-                # -------------------------
-                # DEPTH SNAPSHOTS
-                # -------------------------
+                # DEPTH SNAPSHOT
 
                 store["snapshots"].append({
-
                     "time": time.time(),
-
                     "bids": bids,
                     "asks": asks
-
                 })
 
-                store["snapshots"] = (
-                    store["snapshots"][-300:]
-                )
+                store["snapshots"] = store["snapshots"][-300:]
 
         except Exception as exc:
 
             with store["lock"]:
                 store["error"] = str(exc)
 
-
     def on_error(error):
-
         with store["lock"]:
-
             store["status"] = "Error"
             store["error"] = str(error)
 
-
     def on_close(*args):
-
         with store["lock"]:
-
             store["status"] = "Disconnected"
-
 
     streamer.on("open", on_open)
     streamer.on("message", on_message)
@@ -493,110 +349,70 @@ def start_streamer(instrument_key, token):
 
 
 try:
-
-    streamer = start_streamer(
-        INSTRUMENT_KEY,
-        TOKEN
-    )
-
+    streamer = start_streamer(INSTRUMENT_KEY, TOKEN)
 except Exception as exc:
-
-    st.error(f"WebSocket Error: {exc}")
+    st.error(f"WebSocket error: {exc}")
     st.stop()
 
-
-# =========================================================
-# 8. READ LIVE DATA
-# =========================================================
+# =====================================================
+# 6. READ LIVE DATA
+# =====================================================
 
 with store["lock"]:
 
     data = dict(store["feed"])
-
     snapshots = list(store["snapshots"])
-
     trades = list(store["trades"])
-
     status = store["status"]
-
     error = store["error"]
 
-
 if status == "Connected":
-
-    st.success("● LIVE CONNECTION")
-
+    st.success("● WEBSOCKET CONNECTED")
 else:
-
     st.warning(f"CONNECTION: {status}")
-
 
 if error:
     st.error(error)
 
-
 if not data:
 
     st.info("Waiting for live market data...")
-
     time.sleep(2)
-
     st.rerun()
 
-
 ltp = float(data.get("ltp", 0) or 0)
-
 ltq = int(data.get("ltq", 0) or 0)
 
 bids = data.get("bids", [])
-
 asks = data.get("asks", [])
 
 volume = int(data.get("volume") or 0)
 
-
-# =========================================================
-# 9. MOBILE TOP METRICS
-# =========================================================
+# =====================================================
+# 7. MARKET OVERVIEW
+# =====================================================
 
 st.subheader("MARKET OVERVIEW")
 
 c1, c2 = st.columns(2)
 
-c1.metric(
-    "NIFTY FUTURES LTP",
-    f"{ltp:,.2f}"
-)
-
-c2.metric(
-    "LAST TRADED QTY",
-    f"{ltq:,}"
-)
+c1.metric("NIFTY FUTURES LTP", f"{ltp:,.2f}")
+c2.metric("LAST TRADED QTY", f"{ltq:,}")
 
 c3, c4 = st.columns(2)
 
-c3.metric(
-    "TOTAL VOLUME",
-    f"{volume:,}"
-)
-
-c4.metric(
-    "DEPTH LEVELS",
-    f"{len(bids)} BID × {len(asks)} ASK"
-)
-
-
-# =========================================================
-# 10. DOM - MOBILE COMPACT LAYOUT
-# =========================================================
+c3.metric("TOTAL VOLUME", f"{volume:,}")
+c4.metric("DEPTH LEVELS", f"{len(bids)} BID × {len(asks)} ASK")
 
 st.divider()
 
-st.subheader("LIVE MARKET DEPTH | DOM")
+# =====================================================
+# 8. DOM
+# =====================================================
+
+st.subheader("LIVE DOM | MARKET DEPTH")
 
 dom_rows = []
-
-# ASK LEVELS
 
 for quote in sorted(
     asks,
@@ -605,30 +421,16 @@ for quote in sorted(
 ):
 
     dom_rows.append({
-
         "ASK": quote["qty"],
-
         "PRICE": f'{quote["price"]:,.2f}',
-
         "BID": ""
-
     })
 
-
-# LTP LEVEL
-
 dom_rows.append({
-
     "ASK": "—",
-
     "PRICE": f"▶ {ltp:,.2f} LTP",
-
     "BID": "—"
-
 })
-
-
-# BID LEVELS
 
 for quote in sorted(
     bids,
@@ -637,15 +439,10 @@ for quote in sorted(
 ):
 
     dom_rows.append({
-
         "ASK": "",
-
         "PRICE": f'{quote["price"]:,.2f}',
-
         "BID": quote["qty"]
-
     })
-
 
 dom = pd.DataFrame(dom_rows)
 
@@ -656,393 +453,272 @@ def style_dom_row(row):
 
     if "LTP" in price_text:
 
-        return [
+        style = (
             "background-color: #FACC15;"
             "color: #080B12;"
             "font-weight: 900;"
-        ] * len(row)
+        )
 
-    if row["BID"] != "":
+    elif str(row["BID"]) not in ("", "—"):
 
-        return [
+        style = (
             "background-color: #102B50;"
             "color: #60A5FA;"
             "font-weight: 700;"
-        ] * len(row)
+        )
 
-    return [
-        "background-color: #451820;"
-        "color: #F87171;"
-        "font-weight: 700;"
-    ] * len(row)
+    else:
+
+        style = (
+            "background-color: #451820;"
+            "color: #F87171;"
+            "font-weight: 700;"
+        )
+
+    return [style] * len(row)
 
 
 st.dataframe(
-
     dom.style
     .apply(style_dom_row, axis=1)
     .set_properties(**{
-
         "font-size": "10px",
-
         "padding": "0px 2px",
-
         "white-space": "nowrap",
-
         "text-align": "center"
-
     }),
-
     use_container_width=True,
-
     hide_index=True,
-
-    height=290,
-
+    height=280,
     column_config={
-
-        "ASK": st.column_config.TextColumn(
-            "ASK",
-            width="small"
-        ),
-
-        "PRICE": st.column_config.TextColumn(
-            "PRICE",
-            width="small"
-        ),
-
-        "BID": st.column_config.TextColumn(
-            "BID",
-            width="small"
-        )
-
+        "ASK": st.column_config.TextColumn("ASK", width="small"),
+        "PRICE": st.column_config.TextColumn("PRICE", width="small"),
+        "BID": st.column_config.TextColumn("BID", width="small")
     }
-
 )
 
+st.caption("RED = ASK | YELLOW = LTP | BLUE = BID")
 
-st.caption(
-    "RED = ASK  |  YELLOW = LTP  |  BLUE = BID"
-)
-
-
-# =========================================================
-# 11. TRADE TAPE - IMMEDIATELY BELOW DOM
-# =========================================================
-
-st.divider()
+# =====================================================
+# 9. TRADE TAPE - DIRECTLY BELOW DOM
+# =====================================================
 
 st.subheader("LIVE TRADE TAPE")
 
 if trades:
 
-    trade_df = pd.DataFrame(trades)
+    tape_df = pd.DataFrame(trades[::-1])
 
-    buy_qty = int(
-        trade_df.loc[
-            trade_df["side"] == "Buy estimate",
-            "qty"
-        ].sum()
-    )
-
-    sell_qty = int(
-        trade_df.loc[
-            trade_df["side"] == "Sell estimate",
-            "qty"
-        ].sum()
-    )
-
-    neutral_qty = int(
-        trade_df.loc[
-            trade_df["side"] == "Neutral",
-            "qty"
-        ].sum()
-    )
-
-    t1, t2 = st.columns(2)
-
-    t1.metric(
-        "BUY ESTIMATE",
-        f"{buy_qty:,}"
-    )
-
-    t2.metric(
-        "SELL ESTIMATE",
-        f"{sell_qty:,}"
-    )
-
-    t3, t4 = st.columns(2)
-
-    t3.metric(
-        "NEUTRAL",
-        f"{neutral_qty:,}"
-    )
-
-    t4.metric(
-        "UPDATES",
-        len(trade_df)
-    )
-
-    tape = trade_df.tail(30).iloc[::-1].copy()
-
-    tape = tape[
+    tape_df = tape_df[
         ["time", "price", "qty", "side"]
-    ]
+    ].head(25)
 
-    tape.columns = [
+    tape_df.columns = [
         "TIME",
         "PRICE",
         "QTY",
-        "DIRECTION"
+        "SIDE ESTIMATE"
     ]
 
+    def style_tape(row):
+
+        side = str(row["SIDE ESTIMATE"])
+
+        if side == "Buy estimate":
+            color = "#22C55E"
+
+        elif side == "Sell estimate":
+            color = "#F87171"
+
+        else:
+            color = "#FACC15"
+
+        return [
+            f"color: {color}; font-weight: 700;"
+            for _ in row
+        ]
+
     st.dataframe(
-
-        tape,
-
+        tape_df.style.apply(style_tape, axis=1),
         use_container_width=True,
-
         hide_index=True,
-
-        height=280,
-
-        column_config={
-
-            "TIME": st.column_config.TextColumn(
-                "TIME",
-                width="small"
-            ),
-
-            "PRICE": st.column_config.NumberColumn(
-                "PRICE",
-                format="%.2f",
-                width="small"
-            ),
-
-            "QTY": st.column_config.NumberColumn(
-                "QTY",
-                width="small"
-            ),
-
-            "DIRECTION": st.column_config.TextColumn(
-                "SIDE",
-                width="small"
-            )
-
-        }
-
+        height=300
     )
 
 else:
-
     st.info("Waiting for trade updates...")
 
-
 st.caption(
-    "BUY / SELL are LTP-movement estimates, "
-    "not confirmed exchange aggressor-side classifications."
+    "Buy/Sell are estimates based on LTP movement, not confirmed aggressor-side data."
 )
-
-
-# =========================================================
-# 12. LIQUIDITY SUMMARY
-# =========================================================
 
 st.divider()
 
+# =====================================================
+# 10. LIQUIDITY SUMMARY
+# =====================================================
+
 st.subheader("LIQUIDITY SUMMARY")
 
-ask_total = sum(
-    x["qty"] for x in asks
+total_bid = sum(x["qty"] for x in bids)
+total_ask = sum(x["qty"] for x in asks)
+
+total_depth = total_bid + total_ask
+
+if total_depth > 0:
+
+    bid_pressure = total_bid / total_depth * 100
+    ask_pressure = total_ask / total_depth * 100
+
+else:
+
+    bid_pressure = 0
+    ask_pressure = 0
+
+c1, c2 = st.columns(2)
+
+c1.metric("VISIBLE BID LIQUIDITY", f"{total_bid:,}")
+c2.metric("VISIBLE ASK LIQUIDITY", f"{total_ask:,}")
+
+c3, c4 = st.columns(2)
+
+c3.metric("BID DEPTH", f"{bid_pressure:.1f}%")
+c4.metric("ASK DEPTH", f"{ask_pressure:.1f}%")
+
+st.progress(
+    min(max(bid_pressure / 100, 0), 1),
+    text=f"Visible Bid Depth: {bid_pressure:.1f}%"
 )
 
-bid_total = sum(
-    x["qty"] for x in bids
+# =====================================================
+# 11. EXECUTED VOLUME ESTIMATES
+# =====================================================
+
+buy_estimate = sum(
+    x["qty"] for x in trades
+    if x["side"] == "Buy estimate"
 )
 
-total_depth = ask_total + bid_total
-
-bid_share = (
-    bid_total / total_depth * 100
-    if total_depth else 0
+sell_estimate = sum(
+    x["qty"] for x in trades
+    if x["side"] == "Sell estimate"
 )
 
-ask_share = (
-    ask_total / total_depth * 100
-    if total_depth else 0
+neutral_volume = sum(
+    x["qty"] for x in trades
+    if x["side"] == "Neutral"
 )
 
-l1, l2 = st.columns(2)
+st.subheader("OBSERVED TRADE ACTIVITY")
 
-l1.metric(
-    "REMAINING ASK",
-    f"{ask_total:,}"
+c1, c2 = st.columns(2)
+
+c1.metric("BUY ESTIMATE QTY", f"{buy_estimate:,}")
+c2.metric("SELL ESTIMATE QTY", f"{sell_estimate:,}")
+
+c3, c4 = st.columns(2)
+
+c3.metric("NEUTRAL QTY", f"{neutral_volume:,}")
+c4.metric("CAPTURED UPDATES", f"{len(trades):,}")
+
+st.caption(
+    "These quantities are calculated from captured trade updates. "
+    "They are not guaranteed exchange-wide buy/sell totals."
 )
 
-l2.metric(
-    "REMAINING BID",
-    f"{bid_total:,}"
-)
+# =====================================================
+# 12. LIQUIDITY CHANGE TRACKER
+# =====================================================
 
-l3, l4 = st.columns(2)
+st.subheader("LIQUIDITY CHANGE TRACKER")
 
-l3.metric(
-    "BID DEPTH SHARE",
-    f"{bid_share:.1f}%"
-)
-
-l4.metric(
-    "ASK DEPTH SHARE",
-    f"{ask_share:.1f}%"
-)
-
-
-# DEPTH CHANGE
-
-if snapshots:
+if len(snapshots) >= 2:
 
     first = snapshots[0]
+    latest = snapshots[-1]
 
     initial_ask = sum(
         x["qty"] for x in first["asks"]
+    )
+
+    remaining_ask = sum(
+        x["qty"] for x in latest["asks"]
     )
 
     initial_bid = sum(
         x["qty"] for x in first["bids"]
     )
 
-    d1, d2 = st.columns(2)
+    remaining_bid = sum(
+        x["qty"] for x in latest["bids"]
+    )
 
-    d1.metric(
+    ask_change = remaining_ask - initial_ask
+    bid_change = remaining_bid - initial_bid
+
+    c1, c2 = st.columns(2)
+
+    c1.metric(
         "ASK DEPTH CHANGE",
-        f"{ask_total - initial_ask:+,}"
+        f"{ask_change:+,}"
     )
 
-    d2.metric(
+    c2.metric(
         "BID DEPTH CHANGE",
-        f"{bid_total - initial_bid:+,}"
+        f"{bid_change:+,}"
     )
 
+    st.caption(
+        "Change is measured against the oldest retained snapshot, "
+        "not confirmed cancellation or replenishment."
+    )
 
-st.caption(
-    "Depth change is not confirmed cancellation, "
-    "execution or replenishment."
-)
+else:
 
+    st.info("Collecting depth snapshots...")
 
-# =========================================================
-# 13. ANALYSIS TABS
-# =========================================================
+# =====================================================
+# 13. LIQUIDITY HEATMAP
+# =====================================================
 
 st.divider()
+st.subheader("LIQUIDITY HEATMAP")
 
-st.subheader("ADVANCED MARKET ANALYSIS")
+if snapshots:
 
-tab1, tab2 = st.tabs([
-    "HEATMAP",
-    "VOLUME PROFILE"
-])
+    heat_rows = []
 
+    for snap in snapshots[-50:]:
 
-# =========================================================
-# TAB 1 - LIQUIDITY HEATMAP
-# =========================================================
+        row = {}
 
-with tab1:
+        for item in snap["asks"]:
+            row[f'ASK {item["price"]:.2f}'] = item["qty"]
 
-    st.caption("VISIBLE ORDER BOOK LIQUIDITY")
+        for item in snap["bids"]:
+            row[f'BID {item["price"]:.2f}'] = item["qty"]
 
-    ask_sorted = sorted(
-        asks,
-        key=lambda x: x["price"]
-    )
+        heat_rows.append(row)
 
-    bid_sorted = sorted(
-        bids,
-        key=lambda x: x["price"],
-        reverse=True
-    )
+    heat_df = pd.DataFrame(heat_rows).fillna(0)
 
-    heat_prices = [
-        f'{q["price"]:,.2f}'
-        for q in ask_sorted
-    ]
+    if not heat_df.empty:
 
-    heat_prices += [
-        f'{q["price"]:,.2f}'
-        for q in bid_sorted
-    ]
-
-    ask_values = (
-        [q["qty"] for q in ask_sorted]
-        + [0] * len(bid_sorted)
-    )
-
-    bid_values = (
-        [0] * len(ask_sorted)
-        + [q["qty"] for q in bid_sorted]
-    )
-
-    if heat_prices:
-
-        fig_heat = go.Figure()
-
-        fig_heat.add_trace(
-            go.Bar(
-
-                x=heat_prices,
-
-                y=ask_values,
-
-                name="ASK",
-
-                marker_color="#EF4444"
-
-            )
-        )
-
-        fig_heat.add_trace(
-            go.Bar(
-
-                x=heat_prices,
-
-                y=bid_values,
-
-                name="BID",
-
-                marker_color="#3B82F6"
-
+        fig_heat = go.Figure(
+            data=go.Heatmap(
+                z=heat_df.values,
+                x=heat_df.columns,
+                y=list(range(len(heat_df))),
+                colorscale="Viridis",
+                colorbar=dict(title="Quantity")
             )
         )
 
         fig_heat.update_layout(
-
             template="plotly_dark",
-
-            paper_bgcolor="#080B12",
-
-            plot_bgcolor="#080B12",
-
-            barmode="overlay",
-
-            height=300,
-
-            margin=dict(
-                l=5,
-                r=5,
-                t=25,
-                b=35
-            ),
-
-            xaxis_title="PRICE",
-
-            yaxis_title="QUANTITY",
-
-            legend=dict(
-                orientation="h",
-                y=1.12
-            )
-
+            height=350,
+            margin=dict(l=5, r=5, t=25, b=5),
+            title="Recent Visible Depth Changes"
         )
 
         st.plotly_chart(
@@ -1050,62 +726,84 @@ with tab1:
             use_container_width=True
         )
 
-    else:
+else:
 
-        st.info("Waiting for order book data.")
+    st.info("Heatmap data is not available yet.")
 
+# =====================================================
+# 14. VOLUME PROFILE
+# =====================================================
 
-# =========================================================
-# TAB 2 - OBSERVED VOLUME PROFILE
-# =========================================================
+st.divider()
+st.subheader("OBSERVED VOLUME PROFILE")
 
-with tab2:
+if trades:
 
-    st.caption(
-        "TRADED QUANTITY BY OBSERVED PRICE"
+    profile_df = pd.DataFrame(trades)
+
+    profile = (
+        profile_df
+        .groupby("price")["qty"]
+        .sum()
+        .reset_index()
+        .sort_values("price")
     )
 
-    if trades:
+    fig_profile = go.Figure()
 
-        volume_df = pd.DataFrame(trades)
-
-        profile = (
-
-            volume_df.groupby(
-                "price",
-                as_index=False
-            )["qty"]
-
-            .sum()
-
-            .sort_values("price")
-
+    fig_profile.add_trace(
+        go.Bar(
+            x=profile["qty"],
+            y=profile["price"],
+            orientation="h",
+            marker=dict(color="#FACC15"),
+            name="Captured quantity"
         )
+    )
 
-        profile_fig = go.Figure(
+    fig_profile.update_layout(
+        template="plotly_dark",
+        height=420,
+        title="Volume by Observed Trade Price",
+        xaxis_title="Captured Quantity",
+        yaxis_title="Price",
+        margin=dict(l=5, r=5, t=40, b=5)
+    )
 
-            go.Bar(
+    st.plotly_chart(
+        fig_profile,
+        use_container_width=True
+    )
 
-                x=profile["qty"],
+else:
 
-                y=profile["price"],
+    st.info("Waiting for trade data to build profile.")
 
-                orientation="h",
+# =====================================================
+# 15. IMPORTANT LIMITATIONS
+# =====================================================
 
-                marker_color="#FACC15",
+st.divider()
+st.subheader("DATA LIMITATIONS")
 
-                name="Observed volume"
+st.warning("""
+1. DOM displays only the depth levels received from Upstox.
+2. This code does not create artificial 30-level market depth.
+3. Buy/Sell tape direction is estimated using LTP movement.
+4. Equal-price trades are classified as Neutral.
+5. Exact exchange-wide aggressor-side volume is not confirmed.
+6. A decrease in displayed liquidity does not prove cancellation.
+7. Replenishment cannot be confirmed from simple depth snapshots.
+8. Volume profile uses captured trade updates, not a complete historical exchange feed.
+""")
 
-            )
+# =====================================================
+# 16. AUTO REFRESH
+# =====================================================
 
-        )
+st.caption(
+    f"Last dashboard refresh: {datetime.now().strftime('%H:%M:%S')}"
+)
 
-        profile_fig.update_layout(
-
-            template="plotly_dark",
-
-            paper_bgcolor="#080B12",
-
-            plot_bgcolor="#080B12",
-
-            
+time.sleep(2)
+st.rerun()
